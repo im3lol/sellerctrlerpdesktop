@@ -67,7 +67,7 @@ export async function initializeDesktopAction(
         email: parsed.data.email,
         username: parsed.data.username.toLowerCase(),
         passwordHash,
-        role: "admin",
+        role: "system_admin",
         title: "مدير النظام",
       });
       await transaction.insert(organizations).values({

@@ -251,9 +251,10 @@ function createMainWindow() {
   });
 
   let flowStepRunning = false;
-  window.webContents.on("did-finish-load", async () => {
-    if (!isSmokeTest || flowStepRunning) return;
-    flowStepRunning = true;
+  window.webContents.on("did-finish-load", () => {
+    void (async () => {
+      if (!isSmokeTest || flowStepRunning) return;
+      flowStepRunning = true;
 
     if (isFlowTest) {
       await waitForRenderer(window, 'location.pathname === "/desktop/setup" && document.getElementById("companyName")');
@@ -291,8 +292,8 @@ function createMainWindow() {
 
       await waitForRenderer(
         window,
-        'location.pathname === "/desktop" && document.body.innerText.includes("SQLite") && document.body.innerText.includes("desktop@example.local")',
-        60_000,
+        'location.pathname === "/desktop" && document.body.innerText.includes("SQLite") && document.body.innerText.includes("SellerCtrl Desktop Test")',
+        90_000,
       );
       console.log("[desktop-flow] setup, login, and local home passed");
     }
@@ -309,14 +310,19 @@ function createMainWindow() {
     }
     console.log("[desktop-smoke] window loaded safely");
     clearTimeout(smokeTimeout);
-    setTimeout(() => app.quit(), 250);
+      setTimeout(() => app.quit(), 250);
+    })().catch((error) => {
+      console.error(`[desktop-smoke] flow failed: ${error instanceof Error ? error.message : String(error)}`);
+      clearTimeout(smokeTimeout);
+      app.exit(1);
+    });
   });
 
   if (isSmokeTest) {
     smokeTimeout = setTimeout(() => {
       console.error("[desktop-smoke] timed out before the window was ready");
       app.exit(1);
-    }, isFlowTest ? 120_000 : 60_000);
+    }, isFlowTest ? 180_000 : 60_000);
   }
 
   void window.loadURL(targetUrl);

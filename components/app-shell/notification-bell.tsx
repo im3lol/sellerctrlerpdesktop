@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Bell } from "lucide-react";
@@ -8,16 +8,20 @@ import { toast } from "sonner";
 import { useRealtime } from "@/components/realtime/use-realtime";
 import { cn } from "@/lib/utils";
 
-export function NotificationBell({ initialCount }: { initialCount: number }) {
-  const [count, setCount] = useState(initialCount);
-  const router = useRouter();
+export function NotificationBell({ initialCount, desktopMode = false }: { initialCount: number; desktopMode?: boolean }) {
+  if (desktopMode) return <NotificationLink count={initialCount} href="/desktop/notifications" />;
+  return <LiveNotificationBell initialCount={initialCount} />;
+}
 
-  useEffect(() => setCount(initialCount), [initialCount]);
+function LiveNotificationBell({ initialCount }: { initialCount: number }) {
+  const [newCount, setNewCount] = useState(0);
+  const count = initialCount + newCount;
+  const router = useRouter();
 
   // Live push: increment badge + toast when a notification arrives (§15).
   useRealtime((event) => {
     if (event.type === "notification") {
-      setCount((c) => c + 1);
+      setNewCount((value) => value + 1);
       const p = event.payload as { title?: string; body?: string } | undefined;
       if (p?.title) toast(p.title, { description: p.body });
       router.refresh();
@@ -25,8 +29,14 @@ export function NotificationBell({ initialCount }: { initialCount: number }) {
   });
 
   return (
+    <NotificationLink count={count} href="/notifications" />
+  );
+}
+
+function NotificationLink({ count, href }: { count: number; href: string }) {
+  return (
     <Link
-      href="/notifications"
+      href={href}
       className="relative grid size-10 place-items-center rounded-full text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
       aria-label="الإشعارات"
     >

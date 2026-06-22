@@ -11,6 +11,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { signOutAction } from "@/app/actions/auth";
+import { desktopSignOutAction } from "@/app/(desktop)/desktop/actions";
 import { ROLE_LABELS_AR, type Role } from "@/lib/rbac";
 
 export function UserMenu({
@@ -19,12 +20,14 @@ export function UserMenu({
   role,
   title,
   avatarUrl,
+  desktopMode = false,
 }: {
   name: string;
   email: string;
   role: Role;
   title?: string | null;
   avatarUrl?: string | null;
+  desktopMode?: boolean;
 }) {
   const initials = name.split(" ").slice(0, 2).map((p) => p[0]).join("");
   // Prefer the job title; fall back to the role label. Hide if it duplicates the name.
@@ -51,7 +54,7 @@ export function UserMenu({
         </DropdownMenuLabel>
         <DropdownMenuSeparator />
         <DropdownMenuItem asChild>
-          <a href="/profile" className="cursor-pointer">
+          <a href={desktopMode ? "/desktop/profile" : "/profile"} className="cursor-pointer">
             <UserIcon className="size-4" />
             الملف الشخصي
           </a>
@@ -60,7 +63,7 @@ export function UserMenu({
         <DropdownMenuItem
           variant="destructive"
           className="cursor-pointer"
-          onSelect={() => signOutAction()}
+          onSelect={() => (desktopMode ? desktopSignOutAction() : signOutAction())}
         >
           <LogOut className="size-4" />
           تسجيل الخروج

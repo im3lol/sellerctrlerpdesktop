@@ -16,7 +16,7 @@ import { cn } from "@/lib/utils";
 
 type Org = { id: string; nameAr: string };
 
-export function OrgSwitcher({ orgs = [], activeId }: { orgs?: Org[]; activeId: string | null }) {
+export function OrgSwitcher({ orgs = [], activeId, desktopMode = false }: { orgs?: Org[]; activeId: string | null; desktopMode?: boolean }) {
   const router = useRouter();
   const [pending, startTransition] = useTransition();
   const [current, setCurrent] = useState(activeId);
@@ -28,7 +28,7 @@ export function OrgSwitcher({ orgs = [], activeId }: { orgs?: Org[]; activeId: s
     if (id === current) return;
     setCurrent(id);
     startTransition(async () => {
-      await setActiveOrgAction(id);
+      if (!desktopMode) await setActiveOrgAction(id);
       router.refresh();
     });
   };

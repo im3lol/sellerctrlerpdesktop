@@ -1,0 +1,47 @@
+import { redirect } from "next/navigation";
+import { Sidebar } from "@/components/app-shell/sidebar";
+import { Topbar } from "@/components/app-shell/topbar";
+import { desktopSetupExists, getDesktopCurrentUser, getDesktopUserOrganizations } from "@/lib/desktop/session";
+import { isDesktopMode } from "@/lib/desktop/runtime";
+import type { AttendanceSnapshot } from "@/lib/attendance";
+import type { Role } from "@/lib/rbac";
+
+const localAttendance: AttendanceSnapshot = {
+  attendanceId: null,
+  status: "out",
+  clockInAt: null,
+  breakSeconds: 0,
+  currentBreakStart: null,
+};
+
+export default async function DesktopWorkspaceLayout({ children }: { children: React.ReactNode }) {
+  if (!isDesktopMode()) redirect("/dashboard");
+  if (!(await desktopSetupExists())) redirect("/desktop/setup");
+
+  const user = await getDesktopCurrentUser();
+  if (!user) redirect("/desktop/login");
+  const organizations = await getDesktopUserOrganizations(user.id);
+
+  return (
+    <div className="flex min-h-screen bg-muted/30">
+      <Sidebar role={user.role as Role} desktopMode />
+      <div className="flex min-w-0 flex-1 flex-col overflow-x-hidden">
+        <Topbar
+          user={{
+            name: user.name,
+            email: user.email,
+            role: user.role as Role,
+            title: user.title,
+            avatarUrl: user.avatarUrl,
+          }}
+          unreadCount={0}
+          attendance={localAttendance}
+          orgs={organizations.map((organization) => ({ id: organization.id, nameAr: organization.nameAr }))}
+          activeOrgId={organizations[0]?.id ?? null}
+          desktopMode
+        />
+        <main className="min-w-0 flex-1 p-4 md:p-6">{children}</main>
+      </div>
+    </div>
+  );
+}

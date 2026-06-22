@@ -46,5 +46,9 @@ npm run desktop:db:drizzle-smoke
 requires an explicitly supplied empty `SELLERCTRL_DESKTOP_DATA_DIR` and verifies
 setup, SQLite persistence, local login, and the first authenticated Desktop page.
 
+Authenticated Desktop routes reuse the same SellerCtrl sidebar, topbar, navigation,
+brand tokens, and responsive behavior as the web application. Desktop links stay
+inside the local `/desktop/*` workspace while module data adapters are migrated.
+
 `SELLERCTRL_DESKTOP_URL` accepts only `http://127.0.0.1` or `http://localhost` URLs
 for explicit development overrides. Normal `desktop:dev` chooses its own free port.

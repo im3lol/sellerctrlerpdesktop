@@ -7,6 +7,7 @@ import { UserMenu } from "@/components/app-shell/user-menu";
 import { OrgSwitcher } from "@/components/app-shell/org-switcher";
 import { NotificationBell } from "@/components/app-shell/notification-bell";
 import { AttendanceQuickToggle } from "@/components/attendance/attendance-quick-toggle";
+import { DesktopAttendanceQuickToggle } from "@/components/desktop/desktop-attendance-quick-toggle";
 import { Sheet, SheetContent, SheetTitle, SheetTrigger } from "@/components/ui/sheet";
 import { Input } from "@/components/ui/input";
 import type { Role } from "@/lib/rbac";
@@ -18,12 +19,14 @@ export function Topbar({
   attendance,
   orgs,
   activeOrgId,
+  desktopMode = false,
 }: {
   user: { name: string; email: string; role: Role; title?: string | null; avatarUrl?: string | null };
   unreadCount: number;
   attendance: AttendanceSnapshot;
   orgs: { id: string; nameAr: string }[];
   activeOrgId: string | null;
+  desktopMode?: boolean;
 }) {
   return (
     <header className="sticky top-0 z-30 flex h-16 items-center gap-3 border-b bg-background/95 px-4 backdrop-blur md:px-6">
@@ -37,7 +40,7 @@ export function Topbar({
           <div className="flex h-16 items-center px-6">
             <Logo className="text-2xl text-sidebar-foreground" />
           </div>
-          <NavList role={user.role} />
+          <NavList role={user.role} desktopMode={desktopMode} />
         </SheetContent>
       </Sheet>
 
@@ -49,9 +52,9 @@ export function Topbar({
 
       {/* Actions (pushed to the end / left in RTL) */}
       <div className="ms-auto flex items-center gap-2">
-        <OrgSwitcher orgs={orgs} activeId={activeOrgId} />
-        <AttendanceQuickToggle initial={attendance} />
-        <NotificationBell initialCount={unreadCount} />
+        <OrgSwitcher orgs={orgs} activeId={activeOrgId} desktopMode={desktopMode} />
+        {desktopMode ? <DesktopAttendanceQuickToggle /> : <AttendanceQuickToggle initial={attendance} />}
+        <NotificationBell initialCount={unreadCount} desktopMode={desktopMode} />
         <div className="mx-1 hidden h-8 w-px bg-border sm:block" />
         <UserMenu
           name={user.name}
@@ -59,6 +62,7 @@ export function Topbar({
           role={user.role}
           title={user.title}
           avatarUrl={user.avatarUrl}
+          desktopMode={desktopMode}
         />
       </div>
     </header>

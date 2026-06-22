@@ -17,15 +17,24 @@ function visibleItems(section: NavSection, role: Role) {
   return section.items.filter((it) => !it.capability || can(role, it.capability as Capability));
 }
 
-export function NavList({ role, onNavigate }: { role: Role; onNavigate?: () => void }) {
+export function NavList({
+  role,
+  onNavigate,
+  desktopMode = false,
+}: {
+  role: Role;
+  onNavigate?: () => void;
+  desktopMode?: boolean;
+}) {
   const pathname = usePathname();
+  const routeHref = (href: string) => (desktopMode ? (href === "/dashboard" ? "/desktop" : `/desktop${href}`) : href);
 
   // A module is open if it contains the active route. Users can toggle modules
   // open/closed; we seed the open set with whichever module is currently active.
   const initiallyOpen = () => {
     const open: Record<number, boolean> = {};
     NAV.forEach((section, i) => {
-      if (section.heading && visibleItems(section, role).some((it) => isActive(pathname, it.href, it.exact))) {
+      if (section.heading && visibleItems(section, role).some((it) => isActive(pathname, routeHref(it.href), it.exact))) {
         open[i] = true;
       }
     });
@@ -45,14 +54,14 @@ export function NavList({ role, onNavigate }: { role: Role; onNavigate?: () => v
           return (
             <div key={i} className="space-y-1 pb-2">
               {items.map((item) => (
-                <NavLink key={item.href} item={item} active={isActive(pathname, item.href, item.exact)} onNavigate={onNavigate} />
+                <NavLink key={item.href} item={item} href={routeHref(item.href)} active={isActive(pathname, routeHref(item.href), item.exact)} onNavigate={onNavigate} />
               ))}
             </div>
           );
         }
 
         // Collapsible module group (auto-open when it contains the active route).
-        const groupActive = items.some((it) => isActive(pathname, it.href, it.exact));
+        const groupActive = items.some((it) => isActive(pathname, routeHref(it.href), it.exact));
         const open = openMap[i] ?? groupActive;
         const headingCls = cn(
           "flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-semibold transition-colors",
@@ -65,7 +74,7 @@ export function NavList({ role, onNavigate }: { role: Role; onNavigate?: () => v
           <div key={i} className="space-y-1">
             {section.headingHref ? (
               <div className={cn(headingCls, "pe-1")}>
-                <Link href={section.headingHref} onClick={onNavigate} className="flex min-w-0 flex-1 items-center gap-3">
+                <Link href={routeHref(section.headingHref)} onClick={onNavigate} className="flex min-w-0 flex-1 items-center gap-3">
                   {section.icon && <Icon name={section.icon} className="size-[18px] shrink-0" />}
                   <span className="flex-1 truncate text-start">{section.heading}</span>
                 </Link>
@@ -84,7 +93,7 @@ export function NavList({ role, onNavigate }: { role: Role; onNavigate?: () => v
             {open && (
               <div className="space-y-1 border-s border-sidebar-border/40 ms-5 ps-2">
                 {items.map((item) => (
-                  <NavLink key={item.href} item={item} active={isActive(pathname, item.href, item.exact)} onNavigate={onNavigate} />
+                  <NavLink key={item.href} item={item} href={routeHref(item.href)} active={isActive(pathname, routeHref(item.href), item.exact)} onNavigate={onNavigate} />
                 ))}
               </div>
             )}
@@ -97,16 +106,18 @@ export function NavList({ role, onNavigate }: { role: Role; onNavigate?: () => v
 
 function NavLink({
   item,
+  href,
   active,
   onNavigate,
 }: {
   item: NavSection["items"][number];
+  href: string;
   active: boolean;
   onNavigate?: () => void;
 }) {
   return (
     <Link
-      href={item.href}
+      href={href}
       onClick={onNavigate}
       className={cn(
         "flex items-center gap-3 rounded-xl px-3 py-2 text-sm font-medium transition-colors",
