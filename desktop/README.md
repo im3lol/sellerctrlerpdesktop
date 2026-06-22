@@ -5,7 +5,8 @@ This folder contains only the isolated Electron runtime for the desktop conversi
 ## Safety boundaries
 
 - The desktop runtime does not load `.env` files.
-- The shell does not start PostgreSQL, migrations, or the Next.js server yet.
+- The shell starts only the isolated SQLite database and its desktop migrations.
+- PostgreSQL and the Next.js server are not started yet.
 - Renderer navigation is limited to the bundled shell and loopback HTTP URLs.
 - Node integration is disabled; the renderer uses a sandboxed preload.
 - Desktop data must live outside the source tree.
@@ -30,6 +31,8 @@ Production will use `%LOCALAPPDATA%\SellerCtrl\`.
 ```powershell
 npm run desktop:open
 npm run desktop:smoke
+npm run desktop:db:smoke
+npm run desktop:db:drizzle-smoke
 ```
 
 `desktop:smoke` opens the isolated shell and closes it automatically. Set

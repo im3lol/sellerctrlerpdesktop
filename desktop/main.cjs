@@ -3,6 +3,7 @@ const { app, BrowserWindow, Menu, shell } = require("electron");
 const fs = require("node:fs");
 const path = require("node:path");
 const { pathToFileURL } = require("node:url");
+const { openLocalDatabase } = require("./db/runtime.cjs");
 
 const isSmokeTest = process.argv.includes("--smoke-test");
 const appName = app.isPackaged ? "SellerCtrl" : "SellerCtrl Desktop Lab";
@@ -56,6 +57,18 @@ function rendererUrl() {
 function ensureLocalDataDirectories() {
   for (const name of ["data", "files", "backups", "logs", "config"]) {
     fs.mkdirSync(path.join(dataRoot, name), { recursive: true });
+  }
+}
+
+function verifyLocalDatabase() {
+  const local = openLocalDatabase({
+    databasePath: path.join(dataRoot, "data", "sellerctrl.db"),
+    migrationsDir: path.join(__dirname, "db", "migrations"),
+  });
+  try {
+    console.log(`[desktop-db] SQLite ready: ${local.health.quickCheck}`);
+  } finally {
+    local.close();
   }
 }
 
@@ -126,6 +139,7 @@ if (hasSingleInstanceLock) {
     .then(() => {
       if (dataPathError) throw dataPathError;
       ensureLocalDataDirectories();
+      verifyLocalDatabase();
       Menu.setApplicationMenu(null);
       createMainWindow();
 

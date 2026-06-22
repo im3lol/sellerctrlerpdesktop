@@ -1,0 +1,281 @@
+import { randomUUID } from "node:crypto";
+import { sql } from "drizzle-orm";
+import {
+  check,
+  index,
+  integer,
+  sqliteTable,
+  text,
+  uniqueIndex,
+  type AnySQLiteColumn,
+} from "drizzle-orm/sqlite-core";
+
+const id = () => text("id").primaryKey().$defaultFn(() => randomUUID());
+const timestamp = (name: string) => integer(name, { mode: "timestamp_ms" });
+const now = () => timestamp("created_at").notNull().default(sql`(CAST(unixepoch('subsec') * 1000 AS INTEGER))`);
+const updatedAt = () => timestamp("updated_at").notNull().default(sql`(CAST(unixepoch('subsec') * 1000 AS INTEGER))`);
+const active = () => integer("is_active", { mode: "boolean" }).notNull().default(true);
+const scaled = (name: string) => integer(name, { mode: "number" });
+
+export const desktopMeta = sqliteTable("desktop_meta", {
+  key: text("key").primaryKey(),
+  value: text("value").notNull(),
+  updatedAt: updatedAt(),
+});
+
+export const users = sqliteTable(
+  "users",
+  {
+    id: id(),
+    name: text("name").notNull(),
+    email: text("email").notNull(),
+    username: text("username"),
+    passwordHash: text("password_hash").notNull(),
+    role: text("role").notNull().default("employee"),
+    avatarUrl: text("avatar_url"),
+    title: text("title"),
+    isActive: active(),
+    hiredAt: timestamp("hired_at").default(sql`(CAST(unixepoch('subsec') * 1000 AS INTEGER))`),
+    createdAt: now(),
+    updatedAt: updatedAt(),
+  },
+  (table) => [
+    uniqueIndex("users_email_idx").on(table.email),
+    uniqueIndex("users_username_idx").on(table.username),
+  ],
+);
+
+export const organizations = sqliteTable(
+  "organizations",
+  {
+    id: id(),
+    nameAr: text("name_ar").notNull(),
+    nameEn: text("name_en").notNull().default("My Company"),
+    legalName: text("legal_name"),
+    slug: text("slug"),
+    address: text("address"),
+    phone: text("phone"),
+    email: text("email"),
+    taxNumber: text("tax_number"),
+    logo: text("logo"),
+    baseCurrencyId: text("base_currency_id"),
+    fiscalYearStart: text("fiscal_year_start"),
+    vatRate: scaled("vat_rate").notNull().default(140_000),
+    status: text("status").notNull().default("active"),
+    createdAt: now(),
+    updatedAt: updatedAt(),
+  },
+  (table) => [uniqueIndex("organizations_slug_idx").on(table.slug)],
+);
+
+export const organizationMembers = sqliteTable(
+  "organization_members",
+  {
+    id: id(),
+    organizationId: text("organization_id")
+      .notNull()
+      .references(() => organizations.id, { onDelete: "cascade" }),
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    role: text("role").notNull().default("viewer"),
+    isActive: active(),
+    joinedAt: timestamp("joined_at").notNull().default(sql`(CAST(unixepoch('subsec') * 1000 AS INTEGER))`),
+  },
+  (table) => [
+    uniqueIndex("organization_members_unique").on(table.organizationId, table.userId),
+    index("organization_members_user_idx").on(table.userId),
+  ],
+);
+
+export const currencies = sqliteTable(
+  "currencies",
+  {
+    id: id(),
+    organizationId: text("organization_id")
+      .notNull()
+      .references(() => organizations.id, { onDelete: "cascade" }),
+    code: text("code").notNull(),
+    nameAr: text("name_ar").notNull(),
+    nameEn: text("name_en").notNull(),
+    symbol: text("symbol").notNull(),
+    isBase: integer("is_base", { mode: "boolean" }).notNull().default(false),
+    exchangeRate: scaled("exchange_rate").notNull().default(10_000),
+    isActive: active(),
+    createdAt: now(),
+    updatedAt: updatedAt(),
+  },
+  (table) => [uniqueIndex("currencies_org_code_idx").on(table.organizationId, table.code)],
+);
+
+export const unitsOfMeasure = sqliteTable(
+  "units_of_measure",
+  {
+    id: id(),
+    organizationId: text("organization_id")
+      .notNull()
+      .references(() => organizations.id, { onDelete: "cascade" }),
+    code: text("code").notNull(),
+    nameAr: text("name_ar").notNull(),
+    nameEn: text("name_en").notNull(),
+    isActive: active(),
+    createdAt: now(),
+    updatedAt: updatedAt(),
+  },
+  (table) => [uniqueIndex("uom_org_code_idx").on(table.organizationId, table.code)],
+);
+
+export const warehouses = sqliteTable(
+  "warehouses",
+  {
+    id: id(),
+    organizationId: text("organization_id")
+      .notNull()
+      .references(() => organizations.id, { onDelete: "cascade" }),
+    code: text("code").notNull(),
+    nameAr: text("name_ar").notNull(),
+    nameEn: text("name_en"),
+    type: text("type").notNull().default("WAREHOUSE"),
+    parentId: text("parent_id").references((): AnySQLiteColumn => warehouses.id, { onDelete: "restrict" }),
+    location: text("location"),
+    manager: text("manager"),
+    isActive: active(),
+    createdAt: now(),
+    updatedAt: updatedAt(),
+  },
+  (table) => [
+    uniqueIndex("warehouses_org_code_idx").on(table.organizationId, table.code),
+    index("warehouses_parent_idx").on(table.parentId),
+    check("warehouses_type_check", sql`${table.type} IN ('WAREHOUSE', 'ZONE', 'RACK', 'SHELF', 'BOX', 'BIN')`),
+  ],
+);
+
+export const itemCategories = sqliteTable(
+  "item_categories",
+  {
+    id: id(),
+    organizationId: text("organization_id")
+      .notNull()
+      .references(() => organizations.id, { onDelete: "cascade" }),
+    code: text("code").notNull(),
+    nameAr: text("name_ar").notNull(),
+    nameEn: text("name_en"),
+    parentId: text("parent_id").references((): AnySQLiteColumn => itemCategories.id, { onDelete: "restrict" }),
+    isActive: active(),
+    createdAt: now(),
+    updatedAt: updatedAt(),
+  },
+  (table) => [
+    uniqueIndex("item_categories_org_code_idx").on(table.organizationId, table.code),
+    index("item_categories_parent_idx").on(table.parentId),
+  ],
+);
+
+export const items = sqliteTable(
+  "items",
+  {
+    id: id(),
+    organizationId: text("organization_id")
+      .notNull()
+      .references(() => organizations.id, { onDelete: "cascade" }),
+    code: text("code").notNull(),
+    nameAr: text("name_ar"),
+    nameEn: text("name_en"),
+    categoryId: text("category_id").references(() => itemCategories.id, { onDelete: "restrict" }),
+    uomId: text("uom_id").references(() => unitsOfMeasure.id, { onDelete: "restrict" }),
+    costMethod: text("cost_method").notNull().default("WAC"),
+    sellPrice: scaled("sell_price").notNull().default(0),
+    minStock: scaled("min_stock").notNull().default(0),
+    maxStock: scaled("max_stock"),
+    isPerishable: integer("is_perishable", { mode: "boolean" }).notNull().default(false),
+    shelfLifeDays: integer("shelf_life_days"),
+    description: text("description"),
+    image: text("image"),
+    isActive: active(),
+    createdAt: now(),
+    updatedAt: updatedAt(),
+  },
+  (table) => [
+    uniqueIndex("items_org_code_idx").on(table.organizationId, table.code),
+    check("items_cost_method_check", sql`${table.costMethod} IN ('WAC', 'FIFO')`),
+    check("items_shelf_life_check", sql`${table.shelfLifeDays} IS NULL OR ${table.shelfLifeDays} > 0`),
+  ],
+);
+
+export const itemCodes = sqliteTable(
+  "item_codes",
+  {
+    id: id(),
+    itemId: text("item_id")
+      .notNull()
+      .references(() => items.id, { onDelete: "cascade" }),
+    organizationId: text("organization_id")
+      .notNull()
+      .references(() => organizations.id, { onDelete: "cascade" }),
+    codeType: text("code_type").notNull(),
+    code: text("code").notNull(),
+    normalizedCode: text("normalized_code").notNull(),
+    isPrimary: integer("is_primary", { mode: "boolean" }).notNull().default(false),
+    createdAt: now(),
+    updatedAt: updatedAt(),
+  },
+  (table) => [
+    uniqueIndex("item_codes_unique").on(table.itemId, table.codeType, table.code),
+    uniqueIndex("item_codes_org_norm_idx").on(table.organizationId, table.normalizedCode),
+  ],
+);
+
+export const itemBalances = sqliteTable(
+  "item_balances",
+  {
+    id: id(),
+    itemId: text("item_id")
+      .notNull()
+      .references(() => items.id, { onDelete: "cascade" }),
+    warehouseId: text("warehouse_id")
+      .notNull()
+      .references(() => warehouses.id, { onDelete: "restrict" }),
+    quantity: scaled("quantity").notNull().default(0),
+    avgCost: scaled("avg_cost").notNull().default(0),
+    updatedAt: updatedAt(),
+  },
+  (table) => [uniqueIndex("item_balances_unique").on(table.itemId, table.warehouseId)],
+);
+
+export const documentSequences = sqliteTable(
+  "document_sequences",
+  {
+    id: id(),
+    organizationId: text("organization_id")
+      .notNull()
+      .references(() => organizations.id, { onDelete: "cascade" }),
+    key: text("key").notNull(),
+    year: integer("year").notNull(),
+    currentValue: integer("current_value").notNull().default(0),
+    updatedAt: updatedAt(),
+  },
+  (table) => [uniqueIndex("document_sequences_unique").on(table.organizationId, table.key, table.year)],
+);
+
+export const auditLogs = sqliteTable(
+  "audit_logs",
+  {
+    id: id(),
+    organizationId: text("organization_id")
+      .notNull()
+      .references(() => organizations.id, { onDelete: "restrict" }),
+    userId: text("user_id").references(() => users.id, { onDelete: "set null" }),
+    action: text("action").notNull(),
+    entityType: text("entity_type").notNull(),
+    entityId: text("entity_id"),
+    entityNumber: text("entity_number"),
+    summary: text("summary"),
+    metadata: text("metadata", { mode: "json" }).$type<Record<string, unknown> | null>(),
+    createdAt: now(),
+  },
+  (table) => [
+    index("audit_logs_org_idx").on(table.organizationId, table.createdAt),
+    index("audit_logs_entity_idx").on(table.entityType, table.entityId),
+  ],
+);
+
