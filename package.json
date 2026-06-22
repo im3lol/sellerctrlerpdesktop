@@ -17,7 +17,10 @@
     "db:studio": "drizzle-kit studio",
     "db:seed": "tsx db/seed.ts",
     "desktop:open": "electron desktop/main.cjs",
+    "desktop:dev": "electron desktop/main.cjs --start-next",
     "desktop:smoke": "electron desktop/main.cjs --smoke-test",
+    "desktop:next:smoke": "electron desktop/main.cjs --next-smoke",
+    "desktop:next:flow-smoke": "electron desktop/main.cjs --next-flow-test",
     "desktop:db:smoke": "node desktop/db/smoke.cjs",
     "desktop:db:drizzle-smoke": "tsx desktop/db/drizzle-smoke.ts"
   },

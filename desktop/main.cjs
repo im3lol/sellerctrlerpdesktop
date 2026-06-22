@@ -1,11 +1,16 @@
 /* eslint-disable @typescript-eslint/no-require-imports -- Electron entrypoint runs as CommonJS. */
 const { app, BrowserWindow, Menu, shell } = require("electron");
+const { spawn, spawnSync } = require("node:child_process");
+const crypto = require("node:crypto");
 const fs = require("node:fs");
+const net = require("node:net");
 const path = require("node:path");
 const { pathToFileURL } = require("node:url");
 const { openLocalDatabase } = require("./db/runtime.cjs");
 
-const isSmokeTest = process.argv.includes("--smoke-test");
+const isFlowTest = process.argv.includes("--next-flow-test");
+const shouldStartNext = process.argv.includes("--start-next") || process.argv.includes("--next-smoke") || isFlowTest;
+const isSmokeTest = process.argv.includes("--smoke-test") || process.argv.includes("--next-smoke") || isFlowTest;
 const appName = app.isPackaged ? "SellerCtrl" : "SellerCtrl Desktop Lab";
 const shellFile = path.join(__dirname, "shell.html");
 const shellUrl = pathToFileURL(shellFile).toString();
@@ -21,9 +26,14 @@ const dataRoot = path.resolve(requestedDataDir || path.join(platformDataRoot, ap
 const applicationSourceRoot = path.resolve(__dirname, "..");
 const relativeDataPath = path.relative(applicationSourceRoot, dataRoot);
 const dataPathError =
-  !relativeDataPath.startsWith("..") && !path.isAbsolute(relativeDataPath)
+  isFlowTest && !requestedDataDir
+    ? new Error("Desktop flow test requires an explicit SELLERCTRL_DESKTOP_DATA_DIR")
+    : !relativeDataPath.startsWith("..") && !path.isAbsolute(relativeDataPath)
     ? new Error("Desktop data directory must be outside the application source directory")
     : null;
+let localNextUrl = null;
+let nextProcess = null;
+let isQuitting = false;
 
 if (!dataPathError) app.setPath("userData", dataRoot);
 
@@ -46,12 +56,141 @@ function isAllowedNavigation(rawUrl) {
 }
 
 function rendererUrl() {
+  if (localNextUrl) return localNextUrl;
   const configuredUrl = process.env.SELLERCTRL_DESKTOP_URL?.trim();
   if (!configuredUrl) return shellUrl;
   if (!isLoopbackUrl(configuredUrl)) {
     throw new Error("SELLERCTRL_DESKTOP_URL must use http://127.0.0.1 or http://localhost");
   }
   return configuredUrl;
+}
+
+function assertNoEnvironmentFiles() {
+  const environmentFiles = fs
+    .readdirSync(applicationSourceRoot, { withFileTypes: true })
+    .filter((entry) => entry.isFile() && entry.name.startsWith(".env") && entry.name !== ".env.example")
+    .map((entry) => entry.name);
+  if (environmentFiles.length > 0) {
+    throw new Error(`Desktop mode refuses project environment files: ${environmentFiles.join(", ")}`);
+  }
+}
+
+function getOrCreateAuthSecret() {
+  const secretPath = path.join(dataRoot, "config", "auth-secret");
+  if (fs.existsSync(secretPath)) return fs.readFileSync(secretPath, "utf8").trim();
+
+  const secret = crypto.randomBytes(48).toString("base64url");
+  const temporaryPath = `${secretPath}.${process.pid}.tmp`;
+  fs.writeFileSync(temporaryPath, `${secret}\n`, { encoding: "utf8", flag: "wx", mode: 0o600 });
+  fs.renameSync(temporaryPath, secretPath);
+  return secret;
+}
+
+function reserveLoopbackPort() {
+  return new Promise((resolve, reject) => {
+    const server = net.createServer();
+    server.unref();
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", () => {
+      const address = server.address();
+      const port = typeof address === "object" && address ? address.port : null;
+      server.close((error) => (error || !port ? reject(error || new Error("Unable to reserve port")) : resolve(port)));
+    });
+  });
+}
+
+function desktopServerEnvironment(port) {
+  const environment = { ...process.env };
+  const blockedNames = new Set([
+    "DATABASE_URL",
+    "DB_SSL_INSECURE",
+    "CRON_SECRET",
+    "ANTHROPIC_API_KEY",
+    "SCRAPER_TOKEN",
+  ]);
+  const blockedPrefixes = ["SUPABASE_", "S3_", "GOOGLE_SERVICE_ACCOUNT_"];
+  for (const name of Object.keys(environment)) {
+    if (blockedNames.has(name) || blockedPrefixes.some((prefix) => name.startsWith(prefix))) delete environment[name];
+  }
+
+  return {
+    ...environment,
+    ELECTRON_RUN_AS_NODE: "1",
+    SELLERCTRL_DESKTOP: "1",
+    SELLERCTRL_DESKTOP_DATA_DIR: dataRoot,
+    SELLERCTRL_DESKTOP_DB_PATH: path.join(dataRoot, "data", "sellerctrl.db"),
+    AUTH_SECRET: getOrCreateAuthSecret(),
+    AUTH_URL: `http://127.0.0.1:${port}`,
+    AUTH_TRUST_HOST: "true",
+    NEXT_TELEMETRY_DISABLED: "1",
+  };
+}
+
+async function waitForNextServer(baseUrl) {
+  const healthUrl = `${baseUrl}/api/desktop/health`;
+  const deadline = Date.now() + 120_000;
+  while (Date.now() < deadline) {
+    if (nextProcess?.exitCode !== null) {
+      throw new Error(`Local Next server exited with code ${nextProcess?.exitCode}`);
+    }
+    try {
+      const response = await fetch(healthUrl, { signal: AbortSignal.timeout(2_000) });
+      if (response.ok) {
+        const health = await response.json();
+        if (health?.ok && health?.runtime === "desktop") return;
+      }
+    } catch {
+      // Compilation and first startup can take a while; keep polling the private loopback endpoint.
+    }
+    await new Promise((resolve) => setTimeout(resolve, 500));
+  }
+  throw new Error("Local Next server did not become ready within 120 seconds");
+}
+
+async function startLocalNextServer() {
+  assertNoEnvironmentFiles();
+  const port = await reserveLoopbackPort();
+  const baseUrl = `http://127.0.0.1:${port}`;
+  const nextCli = path.join(applicationSourceRoot, "node_modules", "next", "dist", "bin", "next");
+  if (!fs.existsSync(nextCli)) throw new Error("Next.js runtime is missing; run npm install in the desktop copy");
+
+  nextProcess = spawn(
+    process.execPath,
+    [nextCli, "dev", applicationSourceRoot, "--hostname", "127.0.0.1", "--port", String(port)],
+    {
+      cwd: applicationSourceRoot,
+      env: desktopServerEnvironment(port),
+      stdio: "inherit",
+      windowsHide: true,
+    },
+  );
+  nextProcess.once("error", (error) => console.error(`[desktop-next] process error: ${error.message}`));
+  await waitForNextServer(baseUrl);
+  localNextUrl = `${baseUrl}/desktop`;
+  console.log(`[desktop-next] ready on private loopback port ${port}`);
+}
+
+function stopLocalNextServer() {
+  if (!nextProcess || nextProcess.exitCode !== null) return;
+  if (process.platform === "win32") {
+    spawnSync("taskkill", ["/PID", String(nextProcess.pid), "/T", "/F"], { windowsHide: true, stdio: "ignore" });
+  } else {
+    nextProcess.kill("SIGTERM");
+  }
+  nextProcess = null;
+}
+
+async function waitForRenderer(window, expression, timeoutMs = 30_000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    try {
+      if (await window.webContents.executeJavaScript(`Boolean(${expression})`)) return;
+    } catch {
+      // A navigation can temporarily destroy the JavaScript context.
+    }
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  throw new Error(`Desktop renderer condition timed out: ${expression}`);
 }
 
 function ensureLocalDataDirectories() {
@@ -107,9 +246,59 @@ function createMainWindow() {
     console.error(`[desktop] renderer stopped: ${details.reason}`);
   });
 
-  window.once("ready-to-show", async () => {
+  window.once("ready-to-show", () => {
+    if (!isSmokeTest) window.show();
+  });
+
+  let flowStepRunning = false;
+  window.webContents.on("did-finish-load", async () => {
+    if (!isSmokeTest || flowStepRunning) return;
+    flowStepRunning = true;
+
+    if (isFlowTest) {
+      await waitForRenderer(window, 'location.pathname === "/desktop/setup" && document.getElementById("companyName")');
+      await window.webContents.executeJavaScript(`(() => {
+        const values = {
+          companyName: "SellerCtrl Desktop Test",
+          adminName: "Desktop Admin",
+          username: "desktop.admin",
+          email: "desktop@example.local",
+          password: "DesktopTest123!",
+          passwordConfirm: "DesktopTest123!"
+        };
+        const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
+        for (const [id, value] of Object.entries(values)) {
+          const input = document.getElementById(id);
+          setter.call(input, value);
+          input.dispatchEvent(new Event("input", { bubbles: true }));
+          input.dispatchEvent(new Event("change", { bubbles: true }));
+        }
+        document.querySelector("form").requestSubmit();
+      })()`);
+
+      await waitForRenderer(window, 'location.pathname === "/desktop/login" && document.getElementById("identifier")');
+      await window.webContents.executeJavaScript(`(() => {
+        const values = { identifier: "desktop.admin", password: "DesktopTest123!" };
+        const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
+        for (const [id, value] of Object.entries(values)) {
+          const input = document.getElementById(id);
+          setter.call(input, value);
+          input.dispatchEvent(new Event("input", { bubbles: true }));
+          input.dispatchEvent(new Event("change", { bubbles: true }));
+        }
+        document.querySelector("form").requestSubmit();
+      })()`);
+
+      await waitForRenderer(
+        window,
+        'location.pathname === "/desktop" && document.body.innerText.includes("SQLite") && document.body.innerText.includes("desktop@example.local")',
+        60_000,
+      );
+      console.log("[desktop-flow] setup, login, and local home passed");
+    }
+
     window.show();
-    if (!isSmokeTest) return;
+    await new Promise((resolve) => setTimeout(resolve, 500));
     const capturePath = process.env.SELLERCTRL_DESKTOP_CAPTURE?.trim();
     if (capturePath) {
       const image = await window.webContents.capturePage();
@@ -127,7 +316,7 @@ function createMainWindow() {
     smokeTimeout = setTimeout(() => {
       console.error("[desktop-smoke] timed out before the window was ready");
       app.exit(1);
-    }, 15_000);
+    }, isFlowTest ? 120_000 : 60_000);
   }
 
   void window.loadURL(targetUrl);
@@ -136,10 +325,11 @@ function createMainWindow() {
 
 if (hasSingleInstanceLock) {
   app.whenReady()
-    .then(() => {
+    .then(async () => {
       if (dataPathError) throw dataPathError;
       ensureLocalDataDirectories();
       verifyLocalDatabase();
+      if (shouldStartNext) await startLocalNextServer();
       Menu.setApplicationMenu(null);
       createMainWindow();
 
@@ -161,5 +351,11 @@ if (hasSingleInstanceLock) {
 
   app.on("window-all-closed", () => {
     if (process.platform !== "darwin") app.quit();
+  });
+
+  app.on("before-quit", () => {
+    if (isQuitting) return;
+    isQuitting = true;
+    stopLocalNextServer();
   });
 }

@@ -8,39 +8,39 @@ export default auth((req) => {
   const isLoggedIn = !!req.auth;
   const role = req.auth?.user?.role;
   const path = nextUrl.pathname;
+  const desktopMode = (process.env as Record<string, string | undefined>)["SELLERCTRL_DESKTOP"] === "1";
+  const isDesktopAuthPage = path === "/desktop/login" || path === "/desktop/setup";
+  const isDesktopHealth = path === "/api/desktop/health";
 
   const isPublic =
     path === "/" ||
-    path.startsWith("/login") || // /login, /login/admin, /login/client
+    path.startsWith("/login") ||
     path.startsWith("/api/auth") ||
-    path.startsWith("/api/scrape") || // token-authed (Edge extension + Docker worker); routes enforce auth
+    (desktopMode && (isDesktopAuthPage || isDesktopHealth)) ||
+    path.startsWith("/api/scrape") ||
     path.startsWith("/_next") ||
     path.startsWith("/brand");
 
-  // Unauthenticated → bounce to login (preserve intended destination).
   if (!isLoggedIn && !isPublic) {
-    const url = new URL("/login", nextUrl);
+    const loginPath = desktopMode && path.startsWith("/desktop") ? "/desktop/login" : "/login";
+    const url = new URL(loginPath, nextUrl);
     url.searchParams.set("callbackUrl", path);
     return Response.redirect(url);
   }
 
   if (isLoggedIn) {
+    if (desktopMode && isDesktopAuthPage) {
+      return Response.redirect(new URL("/desktop", nextUrl));
+    }
     const isClient = role === "client";
     const onPortal = path.startsWith("/portal");
 
-    // Clients are confined to the portal.
     if (isClient && !onPortal && !isPublic) {
       return Response.redirect(new URL("/portal", nextUrl));
     }
-    // Staff hitting the portal get sent to their dashboard.
     if (!isClient && onPortal) {
       return Response.redirect(new URL("/dashboard", nextUrl));
     }
-    // Already-authed users on a login page → send them to their area ONLY when
-    // their role matches that page's audience (remember them). If a different
-    // audience's login is opened (e.g. an admin visiting the partner login),
-    // show the form so they can sign in with the right account instead of being
-    // bounced into the wrong dashboard.
     if (path.startsWith("/login")) {
       const isPartnerPage = path.startsWith("/login/partner") || path.startsWith("/login/client");
       const matchesAudience = isPartnerPage ? isClient : !isClient;

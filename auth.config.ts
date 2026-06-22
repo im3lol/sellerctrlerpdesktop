@@ -7,7 +7,10 @@ import type { NextAuthConfig } from "next-auth";
  */
 export const authConfig = {
   pages: {
-    signIn: "/login",
+    signIn:
+      (process.env as Record<string, string | undefined>)["SELLERCTRL_DESKTOP"] === "1"
+        ? "/desktop/login"
+        : "/login",
   },
   session: { strategy: "jwt" },
   trustHost: true,

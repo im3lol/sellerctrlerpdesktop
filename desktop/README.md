@@ -5,8 +5,9 @@ This folder contains only the isolated Electron runtime for the desktop conversi
 ## Safety boundaries
 
 - The desktop runtime does not load `.env` files.
-- The shell starts only the isolated SQLite database and its desktop migrations.
-- PostgreSQL and the Next.js server are not started yet.
+- The default shell starts only the isolated SQLite database and its desktop migrations.
+- `desktop:dev` starts Next.js on a private random loopback port and never starts PostgreSQL.
+- Desktop Next.js startup refuses project `.env*` files other than `.env.example`.
 - Renderer navigation is limited to the bundled shell and loopback HTTP URLs.
 - Node integration is disabled; the renderer uses a sandboxed preload.
 - Desktop data must live outside the source tree.
@@ -30,7 +31,10 @@ Production will use `%LOCALAPPDATA%\SellerCtrl\`.
 
 ```powershell
 npm run desktop:open
+npm run desktop:dev
 npm run desktop:smoke
+npm run desktop:next:smoke
+npm run desktop:next:flow-smoke
 npm run desktop:db:smoke
 npm run desktop:db:drizzle-smoke
 ```
@@ -38,5 +42,9 @@ npm run desktop:db:drizzle-smoke
 `desktop:smoke` opens the isolated shell and closes it automatically. Set
 `SELLERCTRL_DESKTOP_CAPTURE` to an absolute PNG path to capture the rendered shell.
 
-`SELLERCTRL_DESKTOP_URL` accepts only `http://127.0.0.1` or `http://localhost` URLs.
-It will be used after the local Next.js runtime and SQLite adapter are ready.
+`desktop:next:smoke` verifies the real local setup page. `desktop:next:flow-smoke`
+requires an explicitly supplied empty `SELLERCTRL_DESKTOP_DATA_DIR` and verifies
+setup, SQLite persistence, local login, and the first authenticated Desktop page.
+
+`SELLERCTRL_DESKTOP_URL` accepts only `http://127.0.0.1` or `http://localhost` URLs
+for explicit development overrides. Normal `desktop:dev` chooses its own free port.

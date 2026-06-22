@@ -2,6 +2,7 @@ import path from "node:path";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import { drizzle } from "drizzle-orm/sqlite-proxy";
 import * as schema from "@/db/desktop-schema";
+import { requireDesktopDatabasePath } from "@/lib/desktop/runtime";
 
 export function createDesktopDrizzle(databasePath: string) {
   if (!path.isAbsolute(databasePath)) throw new Error("Desktop database path must be absolute");
@@ -37,4 +38,12 @@ export function createDesktopDrizzle(databasePath: string) {
     sqlite,
     close: () => sqlite.close(),
   };
+}
+
+type DesktopConnection = ReturnType<typeof createDesktopDrizzle>;
+const globalForDesktopDb = globalThis as unknown as { __sellerCtrlDesktopDb?: DesktopConnection };
+
+export function getDesktopDrizzle(): DesktopConnection {
+  globalForDesktopDb.__sellerCtrlDesktopDb ??= createDesktopDrizzle(requireDesktopDatabasePath());
+  return globalForDesktopDb.__sellerCtrlDesktopDb;
 }
