@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; img-src 'self' file:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'"
+    />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>SellerCtrl Desktop Lab</title>
+    <style>
+      :root {
+        color-scheme: light;
+        font-family: "Segoe UI", Tahoma, Arial, sans-serif;
+        background: #f7f9ff;
+        color: #101828;
+      }
+
+      * { box-sizing: border-box; }
+
+      body {
+        min-height: 100vh;
+        margin: 0;
+        display: grid;
+        place-items: center;
+        background:
+          radial-gradient(circle at 15% 10%, rgba(247, 197, 45, 0.16), transparent 26rem),
+          radial-gradient(circle at 85% 90%, rgba(10, 51, 209, 0.12), transparent 30rem),
+          #f7f9ff;
+      }
+
+      main {
+        width: min(680px, calc(100vw - 48px));
+        padding: 44px;
+        border: 1px solid #e4e7ec;
+        border-radius: 24px;
+        background: #fff;
+        box-shadow: 0 24px 70px rgba(16, 24, 40, 0.12);
+        text-align: center;
+      }
+
+      img {
+        width: 112px;
+        height: 112px;
+        border-radius: 24px;
+        object-fit: cover;
+        box-shadow: 0 12px 30px rgba(10, 51, 209, 0.18);
+      }
+
+      h1 {
+        margin: 24px 0 8px;
+        font-size: 32px;
+        color: #0a33d1;
+      }
+
+      p {
+        margin: 0;
+        color: #667085;
+        font-size: 17px;
+        line-height: 1.8;
+      }
+
+      .status {
+        display: inline-flex;
+        align-items: center;
+        gap: 10px;
+        margin-top: 28px;
+        padding: 11px 16px;
+        border: 1px solid #abefc6;
+        border-radius: 999px;
+        background: #ecfdf3;
+        color: #067647;
+        font-weight: 700;
+      }
+
+      .dot {
+        width: 9px;
+        height: 9px;
+        border-radius: 50%;
+        background: #17b26a;
+      }
+
+      small {
+        display: block;
+        margin-top: 24px;
+        color: #98a2b3;
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <img src="../public/brand/logo.jpg" alt="SellerCtrl" />
+      <h1>SellerCtrl Desktop</h1>
+      <p>بيئة التجربة المعزولة جاهزة. لم يتم تشغيل قاعدة بيانات أو الاتصال بالمشروع الرئيسي.</p>
+      <div class="status"><span class="dot"></span> Desktop Shell آمن وجاهز</div>
+      <small>المرحلة P0 · تشغيل محلي معزول</small>
+    </main>
+  </body>
+</html>
