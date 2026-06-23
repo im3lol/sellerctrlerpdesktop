@@ -59,6 +59,22 @@ const purchaseReceiptSchema = z.object({
   lines: z.array(purchaseReceiptLineSchema).min(1),
 });
 
+const purchaseInvoiceLineSchema = z.object({
+  purchaseReceiptLineId: z.string().uuid(),
+  quantity: positiveDecimal,
+  unitPrice: decimal.min(0),
+  discountAmount: decimal.min(0).default(0),
+  taxAmount: decimal.min(0).default(0),
+});
+
+const purchaseInvoiceSchema = z.object({
+  purchaseReceiptId: z.string().uuid(),
+  invoiceDate: z.string().min(8),
+  supplierInvoiceNumber: z.string().optional(),
+  notes: z.string().optional(),
+  lines: z.array(purchaseInvoiceLineSchema).min(1),
+});
+
 type DbRow = Record<string, unknown>;
 
 async function requireDesktopContext() {
@@ -527,6 +543,145 @@ export async function createDesktopPurchaseReceiptAction(input: unknown): Promis
   redirect(`/desktop/erp/purchases/receipts/${number}`);
 }
 
+export async function createDesktopPurchaseInvoiceAction(input: unknown): Promise<DesktopDocumentActionState> {
+  const parsed = purchaseInvoiceSchema.safeParse(input);
+  if (!parsed.success) return { ok: false, error: parsed.error.issues[0]?.message ?? "Invalid purchase invoice" };
+
+  const { user, organization } = await requireDesktopContext();
+  const { sqlite, db } = getDesktopDrizzle();
+  const invoiceId = randomUUID();
+  let number = "";
+
+  try {
+    sqlite.exec("BEGIN IMMEDIATE");
+    number = nextDocumentNumber("PI", organization.id);
+
+    const receipt = sqlite
+      .prepare(`
+        SELECT id, purchase_order_id, supplier_id, status
+        FROM desktop_purchase_receipts
+        WHERE id = ? AND organization_id = ?
+      `)
+      .get(parsed.data.purchaseReceiptId, organization.id) as DbRow | undefined;
+    if (!receipt) throw new Error("PURCHASE_RECEIPT_NOT_FOUND");
+    if (receipt.status !== "CONFIRMED") throw new Error("PURCHASE_RECEIPT_MUST_BE_CONFIRMED");
+
+    const existingInvoice = sqlite
+      .prepare(`
+        SELECT id
+        FROM desktop_purchase_invoices
+        WHERE purchase_receipt_id = ? AND organization_id = ? AND status != 'CANCELLED'
+        LIMIT 1
+      `)
+      .get(parsed.data.purchaseReceiptId, organization.id);
+    if (existingInvoice) throw new Error("PURCHASE_RECEIPT_ALREADY_INVOICED");
+
+    let subtotal = 0;
+    let discountTotal = 0;
+    let taxTotal = 0;
+    const lineRows = parsed.data.lines.map((line) => {
+      const receiptLine = sqlite
+        .prepare(`
+          SELECT id, item_id, item_code, external_codes, received_quantity
+          FROM desktop_purchase_receipt_lines
+          WHERE id = ? AND purchase_receipt_id = ? AND organization_id = ?
+        `)
+        .get(line.purchaseReceiptLineId, parsed.data.purchaseReceiptId, organization.id) as DbRow | undefined;
+      if (!receiptLine) throw new Error("PURCHASE_RECEIPT_LINE_NOT_FOUND");
+
+      const quantity = toScaledInteger(line.quantity);
+      if (quantity > Number(receiptLine.received_quantity ?? 0)) throw new Error("INVOICE_EXCEEDS_RECEIVED_QUANTITY");
+      const unitPrice = toScaledInteger(line.unitPrice);
+      const discountAmount = toScaledInteger(line.discountAmount);
+      const taxAmount = toScaledInteger(line.taxAmount);
+      const gross = scaledLineValue(quantity, unitPrice);
+      const lineTotal = gross - discountAmount + taxAmount;
+      subtotal += gross;
+      discountTotal += discountAmount;
+      taxTotal += taxAmount;
+      return {
+        id: randomUUID(),
+        purchaseReceiptLineId: line.purchaseReceiptLineId,
+        itemId: String(receiptLine.item_id),
+        itemCode: String(receiptLine.item_code),
+        externalCodes: String(receiptLine.external_codes ?? "[]"),
+        quantity,
+        unitPrice,
+        discountAmount,
+        taxAmount,
+        lineTotal,
+      };
+    });
+
+    const grandTotal = subtotal - discountTotal + taxTotal;
+    sqlite
+      .prepare(`
+        INSERT INTO desktop_purchase_invoices(
+          id, organization_id, number, purchase_receipt_id, purchase_order_id, supplier_id,
+          invoice_date, status, payment_status, supplier_invoice_number, notes,
+          subtotal, discount_total, tax_total, grand_total, created_by
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, 'DRAFT', 'UNPAID', ?, ?, ?, ?, ?, ?, ?)
+      `)
+      .run(
+        invoiceId,
+        organization.id,
+        number,
+        parsed.data.purchaseReceiptId,
+        String(receipt.purchase_order_id),
+        String(receipt.supplier_id),
+        parsed.data.invoiceDate,
+        parsed.data.supplierInvoiceNumber?.trim() || null,
+        parsed.data.notes ?? null,
+        subtotal,
+        discountTotal,
+        taxTotal,
+        grandTotal,
+        user.id,
+      );
+
+    const insertLine = sqlite.prepare(`
+      INSERT INTO desktop_purchase_invoice_lines(
+        id, purchase_invoice_id, purchase_receipt_line_id, organization_id, item_id,
+        item_code, external_codes, quantity, unit_price, discount_amount, tax_amount, line_total
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+    for (const line of lineRows) {
+      insertLine.run(
+        line.id,
+        invoiceId,
+        line.purchaseReceiptLineId,
+        organization.id,
+        line.itemId,
+        line.itemCode,
+        line.externalCodes,
+        line.quantity,
+        line.unitPrice,
+        line.discountAmount,
+        line.taxAmount,
+        line.lineTotal,
+      );
+    }
+    sqlite.exec("COMMIT");
+  } catch (error) {
+    sqlite.exec("ROLLBACK");
+    return { ok: false, error: error instanceof Error ? error.message : "Could not save purchase invoice" };
+  }
+
+  await db.insert(auditLogs).values({
+    id: randomUUID(),
+    organizationId: organization.id,
+    userId: user.id,
+    action: "CREATE",
+    entityType: "DESKTOP_PURCHASE_INVOICE",
+    entityId: invoiceId,
+    entityNumber: number,
+    summary: "تم حفظ فاتورة شراء محلية كمسودة",
+    metadata: { status: "DRAFT", paymentStatus: "UNPAID" },
+  });
+  revalidatePath("/desktop/erp/purchases/invoices");
+  redirect(`/desktop/erp/purchases/invoices/${number}`);
+}
+
 function confirmPurchaseReceipt(number: string, organizationId: string, userId: string) {
   const { sqlite } = getDesktopDrizzle();
   const receipt = sqlite
@@ -600,8 +755,8 @@ function confirmPurchaseReceipt(number: string, organizationId: string, userId: 
   }
 }
 
-export async function confirmDesktopDocumentAction(input: { type: "purchase" | "sales" | "purchaseReceipt"; number: string }) {
-  const parsed = z.object({ type: z.enum(["purchase", "sales", "purchaseReceipt"]), number: z.string().min(3) }).safeParse(input);
+export async function confirmDesktopDocumentAction(input: { type: "purchase" | "sales" | "purchaseReceipt" | "purchaseInvoice"; number: string }) {
+  const parsed = z.object({ type: z.enum(["purchase", "sales", "purchaseReceipt", "purchaseInvoice"]), number: z.string().min(3) }).safeParse(input);
   if (!parsed.success) return { ok: false, error: "Invalid document" };
   const { user, organization } = await requireDesktopContext();
   const { sqlite, db } = getDesktopDrizzle();
@@ -624,8 +779,18 @@ export async function confirmDesktopDocumentAction(input: { type: "purchase" | "
     return { ok: true };
   }
 
-  const table = parsed.data.type === "purchase" ? "desktop_purchase_orders" : "desktop_sales_orders";
-  const entityType = parsed.data.type === "purchase" ? "DESKTOP_PURCHASE_ORDER" : "DESKTOP_SALES_ORDER";
+  const table =
+    parsed.data.type === "purchase"
+      ? "desktop_purchase_orders"
+      : parsed.data.type === "purchaseInvoice"
+        ? "desktop_purchase_invoices"
+        : "desktop_sales_orders";
+  const entityType =
+    parsed.data.type === "purchase"
+      ? "DESKTOP_PURCHASE_ORDER"
+      : parsed.data.type === "purchaseInvoice"
+        ? "DESKTOP_PURCHASE_INVOICE"
+        : "DESKTOP_SALES_ORDER";
   const row = sqlite
     .prepare(`SELECT id, status FROM ${table} WHERE organization_id = ? AND number = ?`)
     .get(organization.id, parsed.data.number) as DbRow | undefined;
@@ -646,6 +811,10 @@ export async function confirmDesktopDocumentAction(input: { type: "purchase" | "
     summary: "تم تأكيد المستند المحلي بدون ترحيل تلقائي",
     metadata: { status: "CONFIRMED" },
   });
-  revalidatePath(`/desktop/erp/${parsed.data.type === "purchase" ? "purchases" : "sales"}/orders/${parsed.data.number}`);
+  revalidatePath(
+    parsed.data.type === "purchaseInvoice"
+      ? `/desktop/erp/purchases/invoices/${parsed.data.number}`
+      : `/desktop/erp/${parsed.data.type === "purchase" ? "purchases" : "sales"}/orders/${parsed.data.number}`,
+  );
   return { ok: true };
 }

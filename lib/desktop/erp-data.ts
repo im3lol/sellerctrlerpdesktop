@@ -1,6 +1,8 @@
 import { eq, sql } from "drizzle-orm";
 import {
   businessPartners,
+  desktopPurchaseInvoiceLines,
+  desktopPurchaseInvoices,
   desktopPurchaseReceiptLines,
   desktopPurchaseReceipts,
   desktopPurchaseOrderLines,
@@ -61,6 +63,26 @@ export type DesktopPurchaseReceiptDraftOrder = {
     remainingQuantity: number;
     availableQuantity: number;
     unitCost: number;
+  }[];
+};
+
+export type DesktopPurchaseInvoiceDraftReceipt = {
+  id: string;
+  number: string;
+  orderNumber: string;
+  supplierName: string;
+  receiptDate: string;
+  lines: {
+    id: string;
+    itemId: string;
+    itemCode: string;
+    itemName: string;
+    externalCodes: string[];
+    quantity: number;
+    unitPrice: number;
+    discountAmount: number;
+    taxAmount: number;
+    lineTotal: number;
   }[];
 };
 
@@ -272,6 +294,94 @@ export async function listDesktopPurchaseReceipts(organizationId: string) {
     .orderBy(sql`${desktopPurchaseReceipts.createdAt} DESC`);
 }
 
+export async function getDesktopPurchaseInvoiceDraftData(organizationId: string) {
+  const { db } = getDesktopDrizzle();
+  const invoicedRows = await db
+    .select({
+      receiptId: desktopPurchaseInvoices.purchaseReceiptId,
+    })
+    .from(desktopPurchaseInvoices)
+    .where(sql`${desktopPurchaseInvoices.organizationId} = ${organizationId} AND ${desktopPurchaseInvoices.status} != 'CANCELLED'`);
+  const invoicedReceiptIds = new Set(invoicedRows.map((row) => row.receiptId));
+
+  const receiptRows = await db
+    .select({
+      id: desktopPurchaseReceipts.id,
+      number: desktopPurchaseReceipts.number,
+      orderNumber: desktopPurchaseOrders.number,
+      supplierName: businessPartners.nameAr,
+      receiptDate: desktopPurchaseReceipts.receiptDate,
+    })
+    .from(desktopPurchaseReceipts)
+    .innerJoin(desktopPurchaseOrders, eq(desktopPurchaseOrders.id, desktopPurchaseReceipts.purchaseOrderId))
+    .innerJoin(businessPartners, eq(businessPartners.id, desktopPurchaseReceipts.supplierId))
+    .where(sql`${desktopPurchaseReceipts.organizationId} = ${organizationId} AND ${desktopPurchaseReceipts.status} = 'CONFIRMED'`)
+    .orderBy(sql`${desktopPurchaseReceipts.createdAt} DESC`);
+
+  const lineRows = await db
+    .select({
+      id: desktopPurchaseReceiptLines.id,
+      receiptId: desktopPurchaseReceiptLines.purchaseReceiptId,
+      itemId: desktopPurchaseReceiptLines.itemId,
+      itemCode: desktopPurchaseReceiptLines.itemCode,
+      itemName: items.nameAr,
+      externalCodes: desktopPurchaseReceiptLines.externalCodes,
+      quantity: desktopPurchaseReceiptLines.receivedQuantity,
+      unitPrice: desktopPurchaseReceiptLines.unitCost,
+      lineTotal: desktopPurchaseReceiptLines.lineValue,
+    })
+    .from(desktopPurchaseReceiptLines)
+    .innerJoin(items, eq(items.id, desktopPurchaseReceiptLines.itemId))
+    .innerJoin(desktopPurchaseReceipts, eq(desktopPurchaseReceipts.id, desktopPurchaseReceiptLines.purchaseReceiptId))
+    .where(sql`${desktopPurchaseReceipts.organizationId} = ${organizationId} AND ${desktopPurchaseReceipts.status} = 'CONFIRMED'`);
+
+  const linesByReceipt = new Map<string, DesktopPurchaseInvoiceDraftReceipt["lines"]>();
+  for (const line of lineRows) {
+    const list = linesByReceipt.get(line.receiptId) ?? [];
+    list.push({
+      id: line.id,
+      itemId: line.itemId,
+      itemCode: line.itemCode,
+      itemName: line.itemName ?? line.itemCode,
+      externalCodes: line.externalCodes,
+      quantity: toNumber(line.quantity),
+      unitPrice: toNumber(line.unitPrice),
+      discountAmount: 0,
+      taxAmount: 0,
+      lineTotal: toNumber(line.lineTotal),
+    });
+    linesByReceipt.set(line.receiptId, list);
+  }
+
+  return receiptRows
+    .filter((receipt) => !invoicedReceiptIds.has(receipt.id))
+    .map((receipt): DesktopPurchaseInvoiceDraftReceipt => ({
+      ...receipt,
+      lines: linesByReceipt.get(receipt.id) ?? [],
+    }))
+    .filter((receipt) => receipt.lines.length > 0);
+}
+
+export async function listDesktopPurchaseInvoices(organizationId: string) {
+  return getDesktopDrizzle().db
+    .select({
+      number: desktopPurchaseInvoices.number,
+      receiptNumber: desktopPurchaseReceipts.number,
+      orderNumber: desktopPurchaseOrders.number,
+      invoiceDate: desktopPurchaseInvoices.invoiceDate,
+      status: desktopPurchaseInvoices.status,
+      paymentStatus: desktopPurchaseInvoices.paymentStatus,
+      supplierName: businessPartners.nameAr,
+      grandTotal: desktopPurchaseInvoices.grandTotal,
+    })
+    .from(desktopPurchaseInvoices)
+    .innerJoin(desktopPurchaseReceipts, eq(desktopPurchaseReceipts.id, desktopPurchaseInvoices.purchaseReceiptId))
+    .innerJoin(desktopPurchaseOrders, eq(desktopPurchaseOrders.id, desktopPurchaseInvoices.purchaseOrderId))
+    .innerJoin(businessPartners, eq(businessPartners.id, desktopPurchaseInvoices.supplierId))
+    .where(eq(desktopPurchaseInvoices.organizationId, organizationId))
+    .orderBy(sql`${desktopPurchaseInvoices.createdAt} DESC`);
+}
+
 export async function listDesktopSalesOrders(organizationId: string) {
   return getDesktopDrizzle().db
     .select({
@@ -285,6 +395,66 @@ export async function listDesktopSalesOrders(organizationId: string) {
     .innerJoin(businessPartners, eq(businessPartners.id, desktopSalesOrders.customerId))
     .where(eq(desktopSalesOrders.organizationId, organizationId))
     .orderBy(sql`${desktopSalesOrders.createdAt} DESC`);
+}
+
+export async function getDesktopPurchaseInvoice(organizationId: string, number: string) {
+  const { db } = getDesktopDrizzle();
+  const [invoice] = await db
+    .select({
+      id: desktopPurchaseInvoices.id,
+      number: desktopPurchaseInvoices.number,
+      receiptNumber: desktopPurchaseReceipts.number,
+      orderNumber: desktopPurchaseOrders.number,
+      invoiceDate: desktopPurchaseInvoices.invoiceDate,
+      status: desktopPurchaseInvoices.status,
+      paymentStatus: desktopPurchaseInvoices.paymentStatus,
+      supplierName: businessPartners.nameAr,
+      supplierInvoiceNumber: desktopPurchaseInvoices.supplierInvoiceNumber,
+      subtotal: desktopPurchaseInvoices.subtotal,
+      discountTotal: desktopPurchaseInvoices.discountTotal,
+      taxTotal: desktopPurchaseInvoices.taxTotal,
+      grandTotal: desktopPurchaseInvoices.grandTotal,
+      notes: desktopPurchaseInvoices.notes,
+    })
+    .from(desktopPurchaseInvoices)
+    .innerJoin(desktopPurchaseReceipts, eq(desktopPurchaseReceipts.id, desktopPurchaseInvoices.purchaseReceiptId))
+    .innerJoin(desktopPurchaseOrders, eq(desktopPurchaseOrders.id, desktopPurchaseInvoices.purchaseOrderId))
+    .innerJoin(businessPartners, eq(businessPartners.id, desktopPurchaseInvoices.supplierId))
+    .where(sql`${desktopPurchaseInvoices.organizationId} = ${organizationId} AND ${desktopPurchaseInvoices.number} = ${number}`)
+    .limit(1);
+  if (!invoice) return null;
+
+  const lines = await db
+    .select({
+      itemCode: desktopPurchaseInvoiceLines.itemCode,
+      itemName: items.nameAr,
+      externalCodes: desktopPurchaseInvoiceLines.externalCodes,
+      quantity: desktopPurchaseInvoiceLines.quantity,
+      unitPrice: desktopPurchaseInvoiceLines.unitPrice,
+      discountAmount: desktopPurchaseInvoiceLines.discountAmount,
+      taxAmount: desktopPurchaseInvoiceLines.taxAmount,
+      lineTotal: desktopPurchaseInvoiceLines.lineTotal,
+    })
+    .from(desktopPurchaseInvoiceLines)
+    .innerJoin(items, eq(items.id, desktopPurchaseInvoiceLines.itemId))
+    .where(eq(desktopPurchaseInvoiceLines.purchaseInvoiceId, invoice.id));
+
+  return {
+    ...invoice,
+    subtotal: toNumber(invoice.subtotal),
+    discountTotal: toNumber(invoice.discountTotal),
+    taxTotal: toNumber(invoice.taxTotal),
+    grandTotal: toNumber(invoice.grandTotal),
+    lines: lines.map((line) => ({
+      ...line,
+      itemName: line.itemName ?? line.itemCode,
+      quantity: toNumber(line.quantity),
+      unitPrice: toNumber(line.unitPrice),
+      discountAmount: toNumber(line.discountAmount),
+      taxAmount: toNumber(line.taxAmount),
+      lineTotal: toNumber(line.lineTotal),
+    })),
+  };
 }
 
 export async function getDesktopPurchaseReceipt(organizationId: string, number: string) {

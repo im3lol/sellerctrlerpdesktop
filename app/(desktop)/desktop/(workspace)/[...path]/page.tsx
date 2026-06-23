@@ -3,6 +3,7 @@ import { connection } from "next/server";
 import { NAV } from "@/components/app-shell/nav-config";
 import { DesktopConfirmButton } from "@/components/desktop/erp/desktop-confirm-button";
 import { DesktopOrderForm } from "@/components/desktop/erp/desktop-order-form";
+import { DesktopPurchaseInvoiceForm } from "@/components/desktop/erp/desktop-purchase-invoice-form";
 import { DesktopPurchaseReceiptForm } from "@/components/desktop/erp/desktop-purchase-receipt-form";
 import { Icon } from "@/components/icon";
 import { PageHeader } from "@/components/page-header";
@@ -13,10 +14,13 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import {
   getDesktopActiveOrganization,
   getDesktopErpDraftData,
+  getDesktopPurchaseInvoice,
+  getDesktopPurchaseInvoiceDraftData,
   getDesktopPurchaseOrder,
   getDesktopPurchaseReceipt,
   getDesktopPurchaseReceiptDraftData,
   getDesktopSalesOrder,
+  listDesktopPurchaseInvoices,
   listDesktopPurchaseOrders,
   listDesktopPurchaseReceipts,
   listDesktopSalesOrders,
@@ -70,6 +74,19 @@ async function DesktopPurchaseReceiptNewPage() {
         <Badge variant="secondary">PR draft</Badge>
       </PageHeader>
       <DesktopPurchaseReceiptForm orders={orders} />
+    </div>
+  );
+}
+
+async function DesktopPurchaseInvoiceNewPage() {
+  const organization = await requireDesktopOrg();
+  const receipts = await getDesktopPurchaseInvoiceDraftData(organization.id);
+  return (
+    <div className="space-y-6">
+      <PageHeader title="فاتورة شراء جديدة" description="فاتورة مرتبطة باستلام شراء مؤكد وغير مفوتر. الحفظ مسودة، والدفع خطوة منفصلة.">
+        <Badge variant="secondary">PI draft</Badge>
+      </PageHeader>
+      <DesktopPurchaseInvoiceForm receipts={receipts} />
     </div>
   );
 }
@@ -145,6 +162,49 @@ async function DesktopPurchaseReceiptsPage() {
               </TableRow>
             ))}
             {!receipts.length && <TableRow><TableCell colSpan={7} className="py-8 text-center text-muted-foreground">لا توجد استلامات شراء بعد</TableCell></TableRow>}
+          </TableBody>
+        </Table>
+      </Card>
+    </div>
+  );
+}
+
+async function DesktopPurchaseInvoicesPage() {
+  const organization = await requireDesktopOrg();
+  const invoices = await listDesktopPurchaseInvoices(organization.id);
+  return (
+    <div className="space-y-6">
+      <PageHeader title="فواتير الشراء" description="فواتير الشراء المحلية المرتبطة باستلامات مؤكدة">
+        <Button asChild><Link href="/desktop/erp/purchases/invoices/new">فاتورة شراء جديدة</Link></Button>
+      </PageHeader>
+      <Card className="overflow-hidden p-0">
+        <Table>
+          <TableHeader>
+            <TableRow>
+              <TableHead className="text-start">الرقم</TableHead>
+              <TableHead className="text-start">الاستلام</TableHead>
+              <TableHead className="text-start">أمر الشراء</TableHead>
+              <TableHead className="text-start">المورد</TableHead>
+              <TableHead className="text-start">التاريخ</TableHead>
+              <TableHead className="text-start">الحالة</TableHead>
+              <TableHead className="text-start">الدفع</TableHead>
+              <TableHead className="text-start">الإجمالي</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {invoices.map((invoice) => (
+              <TableRow key={invoice.number}>
+                <TableCell><Link className="font-semibold text-primary" href={`/desktop/erp/purchases/invoices/${invoice.number}`}>{invoice.number}</Link></TableCell>
+                <TableCell>{invoice.receiptNumber}</TableCell>
+                <TableCell>{invoice.orderNumber}</TableCell>
+                <TableCell>{invoice.supplierName}</TableCell>
+                <TableCell>{invoice.invoiceDate}</TableCell>
+                <TableCell><Badge variant={invoice.status === "DRAFT" ? "secondary" : "default"}>{invoice.status}</Badge></TableCell>
+                <TableCell><Badge variant="secondary">{invoice.paymentStatus}</Badge></TableCell>
+                <TableCell>{money(invoice.grandTotal)}</TableCell>
+              </TableRow>
+            ))}
+            {!invoices.length && <TableRow><TableCell colSpan={8} className="py-8 text-center text-muted-foreground">لا توجد فواتير شراء بعد</TableCell></TableRow>}
           </TableBody>
         </Table>
       </Card>
@@ -239,6 +299,57 @@ async function DesktopPurchaseReceiptDetailPage({ number }: { number: string }) 
   );
 }
 
+async function DesktopPurchaseInvoiceDetailPage({ number }: { number: string }) {
+  const organization = await requireDesktopOrg();
+  const invoice = await getDesktopPurchaseInvoice(organization.id, number);
+  if (!invoice) return <DesktopPurchaseInvoicesPage />;
+  return (
+    <div className="space-y-6">
+      <PageHeader title={`فاتورة شراء ${invoice.number}`} description={`${invoice.supplierName} | استلام ${invoice.receiptNumber} | أمر ${invoice.orderNumber} | ${invoice.invoiceDate}`}>
+        <Badge variant={invoice.status === "DRAFT" ? "secondary" : "default"}>{invoice.status}</Badge>
+        <Badge variant="secondary">{invoice.paymentStatus}</Badge>
+        {invoice.status === "DRAFT" && <DesktopConfirmButton type="purchaseInvoice" number={invoice.number} />}
+      </PageHeader>
+      <Card className="overflow-hidden p-0">
+        <Table>
+          <TableHeader>
+            <TableRow>
+              <TableHead className="text-start">الصنف</TableHead>
+              <TableHead className="text-start">الكود الداخلي</TableHead>
+              <TableHead className="text-start">الأكواد المرتبطة</TableHead>
+              <TableHead className="text-start">الكمية</TableHead>
+              <TableHead className="text-start">السعر</TableHead>
+              <TableHead className="text-start">الخصم</TableHead>
+              <TableHead className="text-start">الضريبة</TableHead>
+              <TableHead className="text-start">الإجمالي</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {invoice.lines.map((line, index) => (
+              <TableRow key={`${line.itemCode}-${index}`}>
+                <TableCell>{line.itemName}</TableCell>
+                <TableCell className="font-mono text-xs">{line.itemCode}</TableCell>
+                <TableCell className="max-w-72 truncate text-xs text-muted-foreground">{line.externalCodes.join(" | ") || "-"}</TableCell>
+                <TableCell>{line.quantity}</TableCell>
+                <TableCell>{displayMoney(line.unitPrice)}</TableCell>
+                <TableCell>{displayMoney(line.discountAmount)}</TableCell>
+                <TableCell>{displayMoney(line.taxAmount)}</TableCell>
+                <TableCell className="font-semibold">{displayMoney(line.lineTotal)}</TableCell>
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
+      </Card>
+      <Card className="ms-auto max-w-md p-5 text-sm">
+        <div className="flex justify-between"><span>إجمالي الفلوس</span><strong>{displayMoney(invoice.subtotal)}</strong></div>
+        <div className="flex justify-between"><span>إجمالي الخصم</span><strong>{displayMoney(invoice.discountTotal)}</strong></div>
+        <div className="flex justify-between"><span>إجمالي الضريبة</span><strong>{displayMoney(invoice.taxTotal)}</strong></div>
+        <div className="mt-3 flex justify-between border-t pt-3 text-base text-primary"><span>الإجمالي النهائي</span><strong>{displayMoney(invoice.grandTotal)}</strong></div>
+      </Card>
+    </div>
+  );
+}
+
 async function DesktopPurchaseOrderDetailPage({ number }: { number: string }) {
   const organization = await requireDesktopOrg();
   const order = await getDesktopPurchaseOrder(organization.id, number);
@@ -328,15 +439,20 @@ export default async function DesktopModulePage({ params }: { params: Promise<{ 
   const originalPath = `/${path.join("/")}`;
   if (originalPath === "/erp/purchases/orders/new") return <DesktopPurchaseOrderNewPage />;
   if (originalPath === "/erp/purchases/receipts/new") return <DesktopPurchaseReceiptNewPage />;
+  if (originalPath === "/erp/purchases/invoices/new") return <DesktopPurchaseInvoiceNewPage />;
   if (originalPath === "/erp/sales/orders/new") return <DesktopSalesOrderNewPage />;
   if (originalPath === "/erp/purchases/orders") return <DesktopPurchaseOrdersPage />;
   if (originalPath === "/erp/purchases/receipts") return <DesktopPurchaseReceiptsPage />;
+  if (originalPath === "/erp/purchases/invoices") return <DesktopPurchaseInvoicesPage />;
   if (originalPath === "/erp/sales/orders") return <DesktopSalesOrdersPage />;
   if (path.length === 4 && path[0] === "erp" && path[1] === "purchases" && path[2] === "orders") {
     return <DesktopPurchaseOrderDetailPage number={path[3]} />;
   }
   if (path.length === 4 && path[0] === "erp" && path[1] === "purchases" && path[2] === "receipts") {
     return <DesktopPurchaseReceiptDetailPage number={path[3]} />;
+  }
+  if (path.length === 4 && path[0] === "erp" && path[1] === "purchases" && path[2] === "invoices") {
+    return <DesktopPurchaseInvoiceDetailPage number={path[3]} />;
   }
   if (path.length === 4 && path[0] === "erp" && path[1] === "sales" && path[2] === "orders") {
     return <DesktopSalesOrderDetailPage number={path[3]} />;
