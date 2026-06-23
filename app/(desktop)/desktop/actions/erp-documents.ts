@@ -59,6 +59,22 @@ const salesDeliverySchema = z.object({
   lines: z.array(salesDeliveryLineSchema).min(1),
 });
 
+const salesInvoiceLineSchema = z.object({
+  salesDeliveryLineId: z.string().uuid(),
+  quantity: positiveDecimal,
+  unitPrice: decimal.min(0),
+  discountAmount: decimal.min(0).default(0),
+  taxAmount: decimal.min(0).default(0),
+});
+
+const salesInvoiceSchema = z.object({
+  salesDeliveryId: z.string().uuid(),
+  invoiceDate: z.string().min(8),
+  customerInvoiceReference: z.string().optional(),
+  notes: z.string().optional(),
+  lines: z.array(salesInvoiceLineSchema).min(1),
+});
+
 const purchaseReceiptLineSchema = z.object({
   purchaseOrderLineId: z.string().uuid(),
   receivedQuantity: positiveDecimal,
@@ -887,6 +903,114 @@ export async function createDesktopSalesDeliveryAction(input: unknown): Promise<
   redirect(`/desktop/erp/sales/deliveries/${number}`);
 }
 
+export async function createDesktopSalesInvoiceAction(input: unknown): Promise<DesktopDocumentActionState> {
+  const parsed = salesInvoiceSchema.safeParse(input);
+  if (!parsed.success) return { ok: false, error: parsed.error.issues[0]?.message ?? "Invalid sales invoice" };
+  const { user, organization } = await requireDesktopContext();
+  const { sqlite, db } = getDesktopDrizzle();
+  const invoiceId = randomUUID();
+  let number = "";
+  try {
+    sqlite.exec("BEGIN IMMEDIATE");
+    number = nextDocumentNumber("SI", organization.id);
+    const delivery = sqlite
+      .prepare("SELECT id, sales_order_id, customer_id, status FROM desktop_sales_deliveries WHERE id = ? AND organization_id = ?")
+      .get(parsed.data.salesDeliveryId, organization.id) as DbRow | undefined;
+    if (!delivery) throw new Error("SALES_DELIVERY_NOT_FOUND");
+    if (delivery.status !== "CONFIRMED") throw new Error("SALES_DELIVERY_MUST_BE_CONFIRMED");
+    const existingInvoice = sqlite
+      .prepare("SELECT id FROM desktop_sales_invoices WHERE sales_delivery_id = ? AND organization_id = ? AND status != 'CANCELLED' LIMIT 1")
+      .get(parsed.data.salesDeliveryId, organization.id);
+    if (existingInvoice) throw new Error("SALES_DELIVERY_ALREADY_INVOICED");
+    let subtotal = 0;
+    let discountTotal = 0;
+    let taxTotal = 0;
+    const lineRows = parsed.data.lines.map((line) => {
+      const deliveryLine = sqlite
+        .prepare(`
+          SELECT id, item_id, item_code, external_codes, delivered_quantity
+          FROM desktop_sales_delivery_lines
+          WHERE id = ? AND sales_delivery_id = ? AND organization_id = ?
+        `)
+        .get(line.salesDeliveryLineId, parsed.data.salesDeliveryId, organization.id) as DbRow | undefined;
+      if (!deliveryLine) throw new Error("SALES_DELIVERY_LINE_NOT_FOUND");
+      const quantity = toScaledInteger(line.quantity);
+      if (quantity > Number(deliveryLine.delivered_quantity ?? 0)) throw new Error("INVOICE_EXCEEDS_DELIVERED_QUANTITY");
+      const unitPrice = toScaledInteger(line.unitPrice);
+      const discountAmount = toScaledInteger(line.discountAmount);
+      const taxAmount = toScaledInteger(line.taxAmount);
+      const gross = scaledLineValue(quantity, unitPrice);
+      const lineTotal = gross - discountAmount + taxAmount;
+      subtotal += gross;
+      discountTotal += discountAmount;
+      taxTotal += taxAmount;
+      return {
+        id: randomUUID(),
+        salesDeliveryLineId: line.salesDeliveryLineId,
+        itemId: String(deliveryLine.item_id),
+        itemCode: String(deliveryLine.item_code),
+        externalCodes: String(deliveryLine.external_codes ?? "[]"),
+        quantity,
+        unitPrice,
+        discountAmount,
+        taxAmount,
+        lineTotal,
+      };
+    });
+    const grandTotal = subtotal - discountTotal + taxTotal;
+    sqlite
+      .prepare(`
+        INSERT INTO desktop_sales_invoices(
+          id, organization_id, number, sales_delivery_id, sales_order_id, customer_id,
+          invoice_date, status, payment_status, customer_invoice_reference, notes,
+          subtotal, discount_total, tax_total, grand_total, created_by
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, 'DRAFT', 'UNPAID', ?, ?, ?, ?, ?, ?, ?)
+      `)
+      .run(
+        invoiceId,
+        organization.id,
+        number,
+        parsed.data.salesDeliveryId,
+        String(delivery.sales_order_id),
+        String(delivery.customer_id),
+        parsed.data.invoiceDate,
+        parsed.data.customerInvoiceReference?.trim() || null,
+        parsed.data.notes ?? null,
+        subtotal,
+        discountTotal,
+        taxTotal,
+        grandTotal,
+        user.id,
+      );
+    const insertLine = sqlite.prepare(`
+      INSERT INTO desktop_sales_invoice_lines(
+        id, sales_invoice_id, sales_delivery_line_id, organization_id, item_id,
+        item_code, external_codes, quantity, unit_price, discount_amount, tax_amount, line_total
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+    for (const line of lineRows) {
+      insertLine.run(line.id, invoiceId, line.salesDeliveryLineId, organization.id, line.itemId, line.itemCode, line.externalCodes, line.quantity, line.unitPrice, line.discountAmount, line.taxAmount, line.lineTotal);
+    }
+    sqlite.exec("COMMIT");
+  } catch (error) {
+    sqlite.exec("ROLLBACK");
+    return { ok: false, error: error instanceof Error ? error.message : "Could not save sales invoice" };
+  }
+  await db.insert(auditLogs).values({
+    id: randomUUID(),
+    organizationId: organization.id,
+    userId: user.id,
+    action: "CREATE",
+    entityType: "DESKTOP_SALES_INVOICE",
+    entityId: invoiceId,
+    entityNumber: number,
+    summary: "تم حفظ فاتورة بيع محلية كمسودة",
+    metadata: { status: "DRAFT", paymentStatus: "UNPAID" },
+  });
+  revalidatePath("/desktop/erp/sales/invoices");
+  redirect(`/desktop/erp/sales/invoices/${number}`);
+}
+
 function confirmSalesDelivery(number: string, organizationId: string, userId: string): DesktopConfirmInternalState {
   const { sqlite } = getDesktopDrizzle();
   const delivery = sqlite
@@ -1042,8 +1166,8 @@ function confirmPurchaseReceipt(number: string, organizationId: string, userId: 
   }
 }
 
-export async function confirmDesktopDocumentAction(input: { type: "purchase" | "sales" | "purchaseReceipt" | "purchaseInvoice" | "supplierPayment" | "salesDelivery"; number: string }): Promise<DesktopDocumentActionState> {
-  const parsed = z.object({ type: z.enum(["purchase", "sales", "purchaseReceipt", "purchaseInvoice", "supplierPayment", "salesDelivery"]), number: z.string().min(3) }).safeParse(input);
+export async function confirmDesktopDocumentAction(input: { type: "purchase" | "sales" | "purchaseReceipt" | "purchaseInvoice" | "supplierPayment" | "salesDelivery" | "salesInvoice"; number: string }): Promise<DesktopDocumentActionState> {
+  const parsed = z.object({ type: z.enum(["purchase", "sales", "purchaseReceipt", "purchaseInvoice", "supplierPayment", "salesDelivery", "salesInvoice"]), number: z.string().min(3) }).safeParse(input);
   if (!parsed.success) return { ok: false, error: "Invalid document" };
   const { user, organization } = await requireDesktopContext();
   const { sqlite, db } = getDesktopDrizzle();
@@ -1107,12 +1231,16 @@ export async function confirmDesktopDocumentAction(input: { type: "purchase" | "
       ? "desktop_purchase_orders"
       : parsed.data.type === "purchaseInvoice"
         ? "desktop_purchase_invoices"
+        : parsed.data.type === "salesInvoice"
+          ? "desktop_sales_invoices"
         : "desktop_sales_orders";
   const entityType =
     parsed.data.type === "purchase"
       ? "DESKTOP_PURCHASE_ORDER"
       : parsed.data.type === "purchaseInvoice"
         ? "DESKTOP_PURCHASE_INVOICE"
+        : parsed.data.type === "salesInvoice"
+          ? "DESKTOP_SALES_INVOICE"
         : "DESKTOP_SALES_ORDER";
   const row = sqlite
     .prepare(`SELECT id, status FROM ${table} WHERE organization_id = ? AND number = ?`)
@@ -1137,6 +1265,8 @@ export async function confirmDesktopDocumentAction(input: { type: "purchase" | "
   revalidatePath(
     parsed.data.type === "purchaseInvoice"
       ? `/desktop/erp/purchases/invoices/${parsed.data.number}`
+      : parsed.data.type === "salesInvoice"
+        ? `/desktop/erp/sales/invoices/${parsed.data.number}`
       : `/desktop/erp/${parsed.data.type === "purchase" ? "purchases" : "sales"}/orders/${parsed.data.number}`,
   );
   return { ok: true };
