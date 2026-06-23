@@ -650,6 +650,112 @@ async function DesktopSalesReturnsPage() {
   );
 }
 
+async function DesktopInventoryDashboardPage() {
+  const organization = await requireDesktopOrg();
+  const [items, balances, movements, alerts, transfers, adjustments] = await Promise.all([
+    listDesktopInventoryItems(organization.id),
+    listDesktopStockBalances(organization.id),
+    listDesktopStockMovements(organization.id),
+    listDesktopReorderAlerts(organization.id),
+    listDesktopStockTransfers(organization.id),
+    listDesktopStockAdjustments(organization.id),
+  ]);
+  const totalQuantity = balances.reduce((sum, row) => sum + row.quantity, 0);
+  const totalValue = balances.reduce((sum, row) => sum + row.value, 0);
+  const lowCount = balances.filter((row) => row.status === "LOW").length;
+  const outCount = balances.filter((row) => row.status === "OUT").length;
+  const draftTransfers = transfers.filter((row) => row.status === "DRAFT").length;
+  const draftAdjustments = adjustments.filter((row) => row.status === "DRAFT").length;
+  const quickLinks = [
+    { label: "الأصناف", href: "/desktop/erp/inventory/items", icon: "Package", value: items.length },
+    { label: "أرصدة المخزون", href: "/desktop/erp/inventory/stock", icon: "Boxes", value: balances.length },
+    { label: "دفتر الحركة", href: "/desktop/erp/inventory/ledger", icon: "ScrollText", value: movements.length },
+    { label: "تسويات المخزون", href: "/desktop/erp/inventory/adjustments", icon: "ClipboardCheck", value: adjustments.length },
+    { label: "التحويلات", href: "/desktop/erp/inventory/transfers", icon: "ArrowLeftRight", value: transfers.length },
+    { label: "إعادة الطلب", href: "/desktop/erp/inventory/reorder", icon: "TriangleAlert", value: alerts.length },
+  ];
+  return (
+    <div className="space-y-6">
+      <PageHeader title="المخزون" description="نظرة محلية على الأصناف والأرصدة والحركات والتنبيهات داخل تطبيق Desktop">
+        <Badge variant="secondary">Inventory dashboard</Badge>
+      </PageHeader>
+      <div className="grid gap-4 md:grid-cols-4">
+        <Card className="p-5"><p className="text-sm text-muted-foreground">إجمالي الكمية</p><p className="text-2xl font-bold">{displayQty(totalQuantity)}</p></Card>
+        <Card className="p-5"><p className="text-sm text-muted-foreground">قيمة المخزون</p><p className="text-2xl font-bold">{displayMoney(totalValue)}</p></Card>
+        <Card className="p-5"><p className="text-sm text-muted-foreground">منخفض / نافد</p><p className="text-2xl font-bold text-amber-600">{lowCount} / <span className="text-destructive">{outCount}</span></p></Card>
+        <Card className="p-5"><p className="text-sm text-muted-foreground">مسودات معلقة</p><p className="text-2xl font-bold">{draftTransfers + draftAdjustments}</p></Card>
+      </div>
+      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+        {quickLinks.map((entry) => (
+          <Link key={entry.href} href={entry.href} className="flex items-center justify-between rounded-xl border bg-card p-4 transition hover:border-primary/40 hover:bg-accent/40">
+            <span className="flex items-center gap-3 font-medium">
+              <Icon name={entry.icon} className="size-5 text-primary" />
+              {entry.label}
+            </span>
+            <Badge variant="secondary">{entry.value}</Badge>
+          </Link>
+        ))}
+      </div>
+      <div className="grid gap-6 lg:grid-cols-2">
+        <Card className="overflow-hidden p-0">
+          <div className="border-b p-4">
+            <h2 className="font-semibold">أحدث حركات المخزون</h2>
+            <p className="text-sm text-muted-foreground">آخر خمس حركات وارد/منصرف محلية</p>
+          </div>
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead className="text-start">الصنف</TableHead>
+                <TableHead className="text-start">الحركة</TableHead>
+                <TableHead className="text-start">الكمية</TableHead>
+                <TableHead className="text-start">المصدر</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {movements.slice(0, 5).map((row, index) => (
+                <TableRow key={`${row.sourceNumber}-${index}`}>
+                  <TableCell>{row.itemName}</TableCell>
+                  <TableCell><Badge variant={row.direction === "OUT" ? "destructive" : "default"}>{row.direction === "OUT" ? "منصرف" : "وارد"}</Badge></TableCell>
+                  <TableCell>{displayQty(row.quantity)}</TableCell>
+                  <TableCell>{STOCK_SOURCE_LABELS[row.sourceType] ?? row.sourceType} <span className="font-mono text-xs">{row.sourceNumber}</span></TableCell>
+                </TableRow>
+              ))}
+              {!movements.length && <TableRow><TableCell colSpan={4} className="py-8 text-center text-muted-foreground">لا توجد حركات بعد</TableCell></TableRow>}
+            </TableBody>
+          </Table>
+        </Card>
+        <Card className="overflow-hidden p-0">
+          <div className="border-b p-4">
+            <h2 className="font-semibold">أعلى تنبيهات إعادة الطلب</h2>
+            <p className="text-sm text-muted-foreground">الأصناف الأكثر احتياجا للطلب</p>
+          </div>
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead className="text-start">الصنف</TableHead>
+                <TableHead className="text-start">المتاح</TableHead>
+                <TableHead className="text-start">حد الطلب</TableHead>
+                <TableHead className="text-start">المقترح</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {alerts.slice(0, 5).map((row) => (
+                <TableRow key={row.itemCode}>
+                  <TableCell>{row.itemName}</TableCell>
+                  <TableCell>{displayQty(row.onHand)}</TableCell>
+                  <TableCell>{displayQty(row.minStock)}</TableCell>
+                  <TableCell className="font-semibold">{displayQty(row.suggestedQuantity)}</TableCell>
+                </TableRow>
+              ))}
+              {!alerts.length && <TableRow><TableCell colSpan={4} className="py-8 text-center text-muted-foreground">لا توجد تنبيهات إعادة طلب</TableCell></TableRow>}
+            </TableBody>
+          </Table>
+        </Card>
+      </div>
+    </div>
+  );
+}
+
 async function DesktopInventoryStockPage() {
   const organization = await requireDesktopOrg();
   const balances = await listDesktopStockBalances(organization.id);
@@ -1573,6 +1679,7 @@ export default async function DesktopModulePage({ params }: { params: Promise<{ 
   if (originalPath === "/erp/purchases/invoices") return <DesktopPurchaseInvoicesPage />;
   if (originalPath === "/erp/purchases/payments") return <DesktopSupplierPaymentsPage />;
   if (originalPath === "/erp/purchases/returns") return <DesktopPurchaseReturnsPage />;
+  if (originalPath === "/erp/inventory") return <DesktopInventoryDashboardPage />;
   if (originalPath === "/erp/inventory/stock") return <DesktopInventoryStockPage />;
   if (originalPath === "/erp/inventory/ledger") return <DesktopInventoryLedgerPage />;
   if (originalPath === "/erp/inventory/transfers") return <DesktopStockTransfersPage />;
