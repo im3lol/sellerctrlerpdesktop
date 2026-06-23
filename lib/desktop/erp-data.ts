@@ -1,7 +1,10 @@
 import { eq, sql } from "drizzle-orm";
 import {
   businessPartners,
+  desktopAccounts,
   desktopCustomerReceipts,
+  desktopJournalEntries,
+  desktopJournalEntryLines,
   desktopPurchaseInvoiceLines,
   desktopPurchaseInvoices,
   desktopPurchaseReturnLines,
@@ -349,6 +352,63 @@ export type DesktopAccountingOverview = {
   }[];
 };
 
+export type DesktopAccountOption = {
+  id: string;
+  code: string;
+  nameAr: string;
+  type: string;
+};
+
+export type DesktopJournalEntryRow = {
+  number: string;
+  entryDate: string;
+  status: string;
+  memo: string | null;
+  sourceType: string;
+  sourceNumber: string | null;
+  totalDebit: number;
+  totalCredit: number;
+};
+
+export type DesktopJournalEntryDetail = DesktopJournalEntryRow & {
+  lines: {
+    accountCode: string;
+    accountName: string;
+    accountType: string;
+    description: string | null;
+    debit: number;
+    credit: number;
+  }[];
+};
+
+const DEFAULT_DESKTOP_ACCOUNTS = [
+  { code: "1000", nameAr: "النقدية والبنوك", type: "ASSET" },
+  { code: "1100", nameAr: "العملاء", type: "ASSET" },
+  { code: "1200", nameAr: "المخزون", type: "ASSET" },
+  { code: "2000", nameAr: "الموردون", type: "LIABILITY" },
+  { code: "2100", nameAr: "ضريبة القيمة المضافة", type: "LIABILITY" },
+  { code: "3000", nameAr: "رأس المال", type: "EQUITY" },
+  { code: "4000", nameAr: "إيرادات المبيعات", type: "REVENUE" },
+  { code: "5000", nameAr: "تكلفة البضاعة المباعة", type: "EXPENSE" },
+  { code: "5100", nameAr: "مشتريات ومصروفات تشغيلية", type: "EXPENSE" },
+];
+
+async function ensureDesktopDefaultAccounts(organizationId: string) {
+  const { db } = getDesktopDrizzle();
+  const existing = await db
+    .select({ id: desktopAccounts.id })
+    .from(desktopAccounts)
+    .where(eq(desktopAccounts.organizationId, organizationId))
+    .limit(1);
+  if (existing.length) return;
+  await db.insert(desktopAccounts).values(
+    DEFAULT_DESKTOP_ACCOUNTS.map((account) => ({
+      organizationId,
+      ...account,
+    })),
+  );
+}
+
 export async function getDesktopActiveOrganization(userId: string) {
   const { db } = getDesktopDrizzle();
   const [organization] = await db
@@ -434,6 +494,93 @@ export async function getDesktopErpDraftData(organizationId: string) {
       sellPrice: toNumber(item.sellPrice),
       codes: codesByItem.get(item.id) ?? [],
       stock: stockByItem.get(item.id) ?? [],
+    })),
+  };
+}
+
+export async function getDesktopJournalDraftData(organizationId: string) {
+  await ensureDesktopDefaultAccounts(organizationId);
+  const accounts = await getDesktopDrizzle().db
+    .select({
+      id: desktopAccounts.id,
+      code: desktopAccounts.code,
+      nameAr: desktopAccounts.nameAr,
+      type: desktopAccounts.type,
+    })
+    .from(desktopAccounts)
+    .where(sql`${desktopAccounts.organizationId} = ${organizationId} AND ${desktopAccounts.isActive} = 1`)
+    .orderBy(sql`${desktopAccounts.code} ASC`);
+  return { accounts } satisfies { accounts: DesktopAccountOption[] };
+}
+
+export async function listDesktopJournalEntries(organizationId: string): Promise<DesktopJournalEntryRow[]> {
+  const rows = await getDesktopDrizzle().db
+    .select({
+      number: desktopJournalEntries.number,
+      entryDate: desktopJournalEntries.entryDate,
+      status: desktopJournalEntries.status,
+      memo: desktopJournalEntries.memo,
+      sourceType: desktopJournalEntries.sourceType,
+      sourceNumber: desktopJournalEntries.sourceNumber,
+      totalDebit: desktopJournalEntries.totalDebit,
+      totalCredit: desktopJournalEntries.totalCredit,
+    })
+    .from(desktopJournalEntries)
+    .where(eq(desktopJournalEntries.organizationId, organizationId))
+    .orderBy(sql`${desktopJournalEntries.createdAt} DESC`);
+  return rows.map((row) => ({
+    ...row,
+    totalDebit: toNumber(row.totalDebit),
+    totalCredit: toNumber(row.totalCredit),
+  }));
+}
+
+export async function getDesktopJournalEntry(organizationId: string, number: string): Promise<DesktopJournalEntryDetail | null> {
+  const { db } = getDesktopDrizzle();
+  const [entry] = await db
+    .select({
+      id: desktopJournalEntries.id,
+      number: desktopJournalEntries.number,
+      entryDate: desktopJournalEntries.entryDate,
+      status: desktopJournalEntries.status,
+      memo: desktopJournalEntries.memo,
+      sourceType: desktopJournalEntries.sourceType,
+      sourceNumber: desktopJournalEntries.sourceNumber,
+      totalDebit: desktopJournalEntries.totalDebit,
+      totalCredit: desktopJournalEntries.totalCredit,
+    })
+    .from(desktopJournalEntries)
+    .where(sql`${desktopJournalEntries.organizationId} = ${organizationId} AND ${desktopJournalEntries.number} = ${number}`)
+    .limit(1);
+  if (!entry) return null;
+
+  const lines = await db
+    .select({
+      accountCode: desktopAccounts.code,
+      accountName: desktopAccounts.nameAr,
+      accountType: desktopAccounts.type,
+      description: desktopJournalEntryLines.description,
+      debit: desktopJournalEntryLines.debit,
+      credit: desktopJournalEntryLines.credit,
+    })
+    .from(desktopJournalEntryLines)
+    .innerJoin(desktopAccounts, eq(desktopAccounts.id, desktopJournalEntryLines.accountId))
+    .where(eq(desktopJournalEntryLines.journalEntryId, entry.id))
+    .orderBy(sql`${desktopJournalEntryLines.createdAt} ASC`);
+
+  return {
+    number: entry.number,
+    entryDate: entry.entryDate,
+    status: entry.status,
+    memo: entry.memo,
+    sourceType: entry.sourceType,
+    sourceNumber: entry.sourceNumber,
+    totalDebit: toNumber(entry.totalDebit),
+    totalCredit: toNumber(entry.totalCredit),
+    lines: lines.map((line) => ({
+      ...line,
+      debit: toNumber(line.debit),
+      credit: toNumber(line.credit),
     })),
   };
 }

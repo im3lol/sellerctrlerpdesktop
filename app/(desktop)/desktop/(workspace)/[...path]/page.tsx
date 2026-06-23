@@ -3,6 +3,7 @@ import { connection } from "next/server";
 import { NAV } from "@/components/app-shell/nav-config";
 import { DesktopCustomerReceiptForm } from "@/components/desktop/erp/desktop-customer-receipt-form";
 import { DesktopConfirmButton } from "@/components/desktop/erp/desktop-confirm-button";
+import { DesktopJournalEntryForm } from "@/components/desktop/erp/desktop-journal-entry-form";
 import { DesktopOrderForm } from "@/components/desktop/erp/desktop-order-form";
 import { DesktopPurchaseInvoiceForm } from "@/components/desktop/erp/desktop-purchase-invoice-form";
 import { DesktopPurchaseReceiptForm } from "@/components/desktop/erp/desktop-purchase-receipt-form";
@@ -26,6 +27,8 @@ import {
   getDesktopCustomerReceiptDraftData,
   getDesktopErpDraftData,
   getDesktopInventoryItem,
+  getDesktopJournalDraftData,
+  getDesktopJournalEntry,
   getDesktopPurchaseInvoice,
   getDesktopPurchaseInvoiceDraftData,
   getDesktopPurchaseOrder,
@@ -50,6 +53,7 @@ import {
   listDesktopPurchaseReturns,
   listDesktopCustomerReceipts,
   listDesktopInventoryItems,
+  listDesktopJournalEntries,
   listDesktopSalesOrders,
   listDesktopSalesDeliveries,
   listDesktopSalesInvoices,
@@ -151,6 +155,107 @@ async function DesktopAccountingDashboardPage() {
               </TableRow>
             ))}
             {!overview.documents.length && <TableRow><TableCell colSpan={6} className="py-8 text-center text-muted-foreground">لا توجد مستندات مالية بعد</TableCell></TableRow>}
+          </TableBody>
+        </Table>
+      </Card>
+    </div>
+  );
+}
+
+async function DesktopJournalEntryNewPage() {
+  const organization = await requireDesktopOrg();
+  const data = await getDesktopJournalDraftData(organization.id);
+  return (
+    <div className="space-y-6">
+      <PageHeader title="قيد يومية جديد" description="الحفظ ينشئ مسودة فقط. الترحيل يتم من صفحة القيد بعد المراجعة.">
+        <Badge variant="secondary">JV draft</Badge>
+      </PageHeader>
+      <DesktopJournalEntryForm accounts={data.accounts} />
+    </div>
+  );
+}
+
+async function DesktopJournalEntriesPage() {
+  const organization = await requireDesktopOrg();
+  const entries = await listDesktopJournalEntries(organization.id);
+  return (
+    <div className="space-y-6">
+      <PageHeader title="قيود اليومية" description="قيود يدوية محلية بروابط تعتمد على رقم القيد وليس UUID">
+        <Button asChild><Link href="/desktop/erp/accounting/journal/new">قيد جديد</Link></Button>
+      </PageHeader>
+      <Card className="overflow-hidden p-0">
+        <Table>
+          <TableHeader>
+            <TableRow>
+              <TableHead className="text-start">الرقم</TableHead>
+              <TableHead className="text-start">التاريخ</TableHead>
+              <TableHead className="text-start">الحالة</TableHead>
+              <TableHead className="text-start">المصدر</TableHead>
+              <TableHead className="text-start">البيان</TableHead>
+              <TableHead className="text-start">المدين</TableHead>
+              <TableHead className="text-start">الدائن</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {entries.map((entry) => (
+              <TableRow key={entry.number}>
+                <TableCell><Link className="font-semibold text-primary" href={`/desktop/erp/accounting/journal/${entry.number}`}>{entry.number}</Link></TableCell>
+                <TableCell>{entry.entryDate}</TableCell>
+                <TableCell><Badge variant={entry.status === "DRAFT" ? "secondary" : "default"}>{entry.status}</Badge></TableCell>
+                <TableCell>{entry.sourceType}{entry.sourceNumber ? ` / ${entry.sourceNumber}` : ""}</TableCell>
+                <TableCell>{entry.memo ?? "-"}</TableCell>
+                <TableCell>{displayMoney(entry.totalDebit)}</TableCell>
+                <TableCell>{displayMoney(entry.totalCredit)}</TableCell>
+              </TableRow>
+            ))}
+            {!entries.length && <TableRow><TableCell colSpan={7} className="py-8 text-center text-muted-foreground">لا توجد قيود يومية بعد</TableCell></TableRow>}
+          </TableBody>
+        </Table>
+      </Card>
+    </div>
+  );
+}
+
+async function DesktopJournalEntryDetailPage({ number }: { number: string }) {
+  const organization = await requireDesktopOrg();
+  const entry = await getDesktopJournalEntry(organization.id, number);
+  if (!entry) return <Card className="p-8 text-center text-muted-foreground">قيد اليومية غير موجود</Card>;
+  return (
+    <div className="space-y-6">
+      <PageHeader title={entry.number} description={`قيد يومية ${entry.status === "DRAFT" ? "مسودة" : "مرحل"} بتاريخ ${entry.entryDate}`}>
+        {entry.status === "DRAFT" && <DesktopConfirmButton type="journalEntry" number={entry.number} />}
+      </PageHeader>
+      <div className="grid gap-4 md:grid-cols-4">
+        <Card className="p-5"><p className="text-sm text-muted-foreground">الحالة</p><p className="text-2xl font-bold">{entry.status}</p></Card>
+        <Card className="p-5"><p className="text-sm text-muted-foreground">المصدر</p><p className="text-2xl font-bold">{entry.sourceType}</p></Card>
+        <Card className="p-5"><p className="text-sm text-muted-foreground">إجمالي المدين</p><p className="text-2xl font-bold">{displayMoney(entry.totalDebit)}</p></Card>
+        <Card className="p-5"><p className="text-sm text-muted-foreground">إجمالي الدائن</p><p className="text-2xl font-bold">{displayMoney(entry.totalCredit)}</p></Card>
+      </div>
+      <Card className="p-5">
+        <p className="text-sm text-muted-foreground">البيان</p>
+        <p className="mt-2 font-medium">{entry.memo ?? "-"}</p>
+      </Card>
+      <Card className="overflow-hidden p-0">
+        <Table>
+          <TableHeader>
+            <TableRow>
+              <TableHead className="text-start">الحساب</TableHead>
+              <TableHead className="text-start">النوع</TableHead>
+              <TableHead className="text-start">الوصف</TableHead>
+              <TableHead className="text-start">مدين</TableHead>
+              <TableHead className="text-start">دائن</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {entry.lines.map((line, index) => (
+              <TableRow key={`${line.accountCode}-${index}`}>
+                <TableCell>{line.accountCode} - {line.accountName}</TableCell>
+                <TableCell>{line.accountType}</TableCell>
+                <TableCell>{line.description ?? "-"}</TableCell>
+                <TableCell>{line.debit ? displayMoney(line.debit) : "-"}</TableCell>
+                <TableCell>{line.credit ? displayMoney(line.credit) : "-"}</TableCell>
+              </TableRow>
+            ))}
           </TableBody>
         </Table>
       </Card>
@@ -1908,6 +2013,7 @@ export default async function DesktopModulePage({ params }: { params: Promise<{ 
   if (originalPath === "/erp/sales/receipts/new") return <DesktopCustomerReceiptNewPage />;
   if (originalPath === "/erp/inventory/transfers/new") return <DesktopStockTransferNewPage />;
   if (originalPath === "/erp/inventory/adjustments/new") return <DesktopStockAdjustmentNewPage />;
+  if (originalPath === "/erp/accounting/journal/new") return <DesktopJournalEntryNewPage />;
   if (originalPath === "/erp/purchases") return <DesktopPurchasesDashboardPage />;
   if (originalPath === "/erp/purchases/orders") return <DesktopPurchaseOrdersPage />;
   if (originalPath === "/erp/purchases/receipts") return <DesktopPurchaseReceiptsPage />;
@@ -1922,6 +2028,7 @@ export default async function DesktopModulePage({ params }: { params: Promise<{ 
   if (originalPath === "/erp/inventory/reorder") return <DesktopInventoryReorderPage />;
   if (originalPath === "/erp/inventory/items") return <DesktopInventoryItemsPage />;
   if (originalPath === "/erp/accounting") return <DesktopAccountingDashboardPage />;
+  if (originalPath === "/erp/accounting/journal") return <DesktopJournalEntriesPage />;
   if (originalPath === "/erp/sales") return <DesktopSalesDashboardPage />;
   if (originalPath === "/erp/sales/orders") return <DesktopSalesOrdersPage />;
   if (originalPath === "/erp/sales/deliveries") return <DesktopSalesDeliveriesPage />;
@@ -1930,6 +2037,9 @@ export default async function DesktopModulePage({ params }: { params: Promise<{ 
   if (originalPath === "/erp/sales/receipts") return <DesktopCustomerReceiptsPage />;
   if (path.length === 4 && path[0] === "erp" && path[1] === "purchases" && path[2] === "orders") {
     return <DesktopPurchaseOrderDetailPage number={path[3]} />;
+  }
+  if (path.length === 4 && path[0] === "erp" && path[1] === "accounting" && path[2] === "journal") {
+    return <DesktopJournalEntryDetailPage number={path[3]} />;
   }
   if (path.length === 4 && path[0] === "erp" && path[1] === "purchases" && path[2] === "receipts") {
     return <DesktopPurchaseReceiptDetailPage number={path[3]} />;

@@ -179,6 +179,19 @@ const stockAdjustmentSchema = z.object({
   lines: z.array(stockAdjustmentLineSchema).min(1),
 });
 
+const journalEntryLineSchema = z.object({
+  accountId: z.string().uuid(),
+  description: z.string().optional(),
+  debit: decimal.min(0).default(0),
+  credit: decimal.min(0).default(0),
+}).refine((line) => (line.debit > 0 && line.credit === 0) || (line.credit > 0 && line.debit === 0), "Line must have either debit or credit");
+
+const journalEntrySchema = z.object({
+  entryDate: z.string().min(8),
+  memo: z.string().optional(),
+  lines: z.array(journalEntryLineSchema).min(2),
+});
+
 type DbRow = Record<string, unknown>;
 
 async function requireDesktopContext() {
@@ -1798,6 +1811,75 @@ function confirmSalesReturn(number: string, organizationId: string, userId: stri
   }
 }
 
+export async function createDesktopJournalEntryAction(input: unknown): Promise<DesktopDocumentActionState> {
+  const parsed = journalEntrySchema.safeParse(input);
+  if (!parsed.success) return { ok: false, error: "Invalid journal entry" };
+  const { user, organization } = await requireDesktopContext();
+  const { sqlite, db } = getDesktopDrizzle();
+  const debitTotal = parsed.data.lines.reduce((sum, line) => sum + toScaledInteger(line.debit), 0);
+  const creditTotal = parsed.data.lines.reduce((sum, line) => sum + toScaledInteger(line.credit), 0);
+  if (debitTotal !== creditTotal) return { ok: false, error: "Journal entry must be balanced" };
+  if (debitTotal <= 0) return { ok: false, error: "Journal entry total must be greater than zero" };
+
+  const accountRows = sqlite
+    .prepare(`SELECT id FROM desktop_accounts WHERE organization_id = ? AND is_active = 1`)
+    .all(organization.id) as DbRow[];
+  const validAccounts = new Set(accountRows.map((row) => String(row.id)));
+  if (parsed.data.lines.some((line) => !validAccounts.has(line.accountId))) return { ok: false, error: "Invalid account selected" };
+
+  const id = randomUUID();
+  const number = nextDocumentNumber("JV", organization.id);
+  const now = Date.now();
+  sqlite.exec("BEGIN IMMEDIATE");
+  try {
+    sqlite
+      .prepare(`
+        INSERT INTO desktop_journal_entries(
+          id, organization_id, number, entry_date, status, memo, source_type,
+          total_debit, total_credit, created_by, created_at, updated_at
+        )
+        VALUES (?, ?, ?, ?, 'DRAFT', ?, 'MANUAL', ?, ?, ?, ?, ?)
+      `)
+      .run(id, organization.id, number, parsed.data.entryDate, parsed.data.memo ?? null, debitTotal, creditTotal, user.id, now, now);
+    const insertLine = sqlite.prepare(`
+      INSERT INTO desktop_journal_entry_lines(
+        id, journal_entry_id, organization_id, account_id, description, debit, credit, created_at
+      )
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+    for (const line of parsed.data.lines) {
+      insertLine.run(
+        randomUUID(),
+        id,
+        organization.id,
+        line.accountId,
+        line.description ?? null,
+        toScaledInteger(line.debit),
+        toScaledInteger(line.credit),
+        now,
+      );
+    }
+    sqlite.exec("COMMIT");
+  } catch (error) {
+    sqlite.exec("ROLLBACK");
+    return { ok: false, error: error instanceof Error ? error.message : "Could not save journal entry" };
+  }
+
+  await db.insert(auditLogs).values({
+    id: randomUUID(),
+    organizationId: organization.id,
+    userId: user.id,
+    action: "CREATE",
+    entityType: "DESKTOP_JOURNAL_ENTRY",
+    entityId: id,
+    entityNumber: number,
+    summary: "تم حفظ قيد يومية يدوي كمسودة محلية",
+    metadata: { status: "DRAFT", totalDebit: debitTotal, totalCredit: creditTotal },
+  });
+  revalidatePath("/desktop/erp/accounting/journal");
+  redirect(`/desktop/erp/accounting/journal/${number}`);
+}
+
 function confirmSupplierPayment(number: string, organizationId: string): DesktopConfirmInternalState {
   const { sqlite } = getDesktopDrizzle();
   const payment = sqlite
@@ -2213,8 +2295,8 @@ function confirmPurchaseReceipt(number: string, organizationId: string, userId: 
   }
 }
 
-export async function confirmDesktopDocumentAction(input: { type: "purchase" | "sales" | "purchaseReceipt" | "purchaseInvoice" | "supplierPayment" | "purchaseReturn" | "salesDelivery" | "salesInvoice" | "customerReceipt" | "salesReturn" | "stockTransfer" | "stockAdjustment"; number: string }): Promise<DesktopDocumentActionState> {
-  const parsed = z.object({ type: z.enum(["purchase", "sales", "purchaseReceipt", "purchaseInvoice", "supplierPayment", "purchaseReturn", "salesDelivery", "salesInvoice", "customerReceipt", "salesReturn", "stockTransfer", "stockAdjustment"]), number: z.string().min(3) }).safeParse(input);
+export async function confirmDesktopDocumentAction(input: { type: "purchase" | "sales" | "purchaseReceipt" | "purchaseInvoice" | "supplierPayment" | "purchaseReturn" | "salesDelivery" | "salesInvoice" | "customerReceipt" | "salesReturn" | "stockTransfer" | "stockAdjustment" | "journalEntry"; number: string }): Promise<DesktopDocumentActionState> {
+  const parsed = z.object({ type: z.enum(["purchase", "sales", "purchaseReceipt", "purchaseInvoice", "supplierPayment", "purchaseReturn", "salesDelivery", "salesInvoice", "customerReceipt", "salesReturn", "stockTransfer", "stockAdjustment", "journalEntry"]), number: z.string().min(3) }).safeParse(input);
   if (!parsed.success) return { ok: false, error: "Invalid document" };
   const { user, organization } = await requireDesktopContext();
   const { sqlite, db } = getDesktopDrizzle();
@@ -2366,6 +2448,32 @@ export async function confirmDesktopDocumentAction(input: { type: "purchase" | "
     revalidatePath("/desktop/erp/inventory/adjustments");
     revalidatePath("/desktop/erp/inventory/stock");
     revalidatePath("/desktop/erp/inventory/ledger");
+    return { ok: true };
+  }
+  if (parsed.data.type === "journalEntry") {
+    const row = sqlite
+      .prepare("SELECT id, status, total_debit, total_credit FROM desktop_journal_entries WHERE organization_id = ? AND number = ?")
+      .get(organization.id, parsed.data.number) as DbRow | undefined;
+    if (!row) return { ok: false, error: "Journal entry not found" };
+    if (row.status !== "DRAFT") return { ok: false, error: "Only draft journal entries can be posted" };
+    if (Number(row.total_debit) !== Number(row.total_credit) || Number(row.total_debit) <= 0) return { ok: false, error: "Journal entry is not balanced" };
+    sqlite
+      .prepare("UPDATE desktop_journal_entries SET status = 'POSTED', posted_at = ?, updated_at = ? WHERE id = ?")
+      .run(Date.now(), Date.now(), String(row.id));
+    await db.insert(auditLogs).values({
+      id: randomUUID(),
+      organizationId: organization.id,
+      userId: user.id,
+      action: "POST",
+      entityType: "DESKTOP_JOURNAL_ENTRY",
+      entityId: String(row.id),
+      entityNumber: parsed.data.number,
+      summary: "تم ترحيل قيد يومية يدوي محلي",
+      metadata: { status: "POSTED" },
+    });
+    revalidatePath(`/desktop/erp/accounting/journal/${parsed.data.number}`);
+    revalidatePath("/desktop/erp/accounting/journal");
+    revalidatePath("/desktop/erp/accounting");
     return { ok: true };
   }
 

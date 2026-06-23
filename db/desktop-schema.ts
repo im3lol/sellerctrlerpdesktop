@@ -1054,6 +1054,80 @@ export const desktopStockAdjustmentLines = sqliteTable(
   ],
 );
 
+export const desktopAccounts = sqliteTable(
+  "desktop_accounts",
+  {
+    id: id(),
+    organizationId: text("organization_id")
+      .notNull()
+      .references(() => organizations.id, { onDelete: "cascade" }),
+    code: text("code").notNull(),
+    nameAr: text("name_ar").notNull(),
+    type: text("type").notNull(),
+    isActive: active(),
+    createdAt: now(),
+    updatedAt: updatedAt(),
+  },
+  (table) => [
+    uniqueIndex("desktop_accounts_org_code_idx").on(table.organizationId, table.code),
+    check("desktop_accounts_type_check", sql`${table.type} IN ('ASSET', 'LIABILITY', 'EQUITY', 'REVENUE', 'EXPENSE')`),
+  ],
+);
+
+export const desktopJournalEntries = sqliteTable(
+  "desktop_journal_entries",
+  {
+    id: id(),
+    organizationId: text("organization_id")
+      .notNull()
+      .references(() => organizations.id, { onDelete: "cascade" }),
+    number: text("number").notNull(),
+    entryDate: text("entry_date").notNull(),
+    status: text("status").notNull().default("DRAFT"),
+    memo: text("memo"),
+    sourceType: text("source_type").notNull().default("MANUAL"),
+    sourceNumber: text("source_number"),
+    totalDebit: scaled("total_debit").notNull().default(0),
+    totalCredit: scaled("total_credit").notNull().default(0),
+    createdBy: text("created_by").references(() => users.id, { onDelete: "set null" }),
+    postedAt: timestamp("posted_at"),
+    createdAt: now(),
+    updatedAt: updatedAt(),
+  },
+  (table) => [
+    uniqueIndex("desktop_journal_entries_org_number_idx").on(table.organizationId, table.number),
+    index("desktop_journal_entries_date_idx").on(table.organizationId, table.entryDate),
+    check("desktop_journal_entries_status_check", sql`${table.status} IN ('DRAFT', 'POSTED', 'CANCELLED')`),
+  ],
+);
+
+export const desktopJournalEntryLines = sqliteTable(
+  "desktop_journal_entry_lines",
+  {
+    id: id(),
+    journalEntryId: text("journal_entry_id")
+      .notNull()
+      .references(() => desktopJournalEntries.id, { onDelete: "cascade" }),
+    organizationId: text("organization_id")
+      .notNull()
+      .references(() => organizations.id, { onDelete: "cascade" }),
+    accountId: text("account_id")
+      .notNull()
+      .references(() => desktopAccounts.id, { onDelete: "restrict" }),
+    description: text("description"),
+    debit: scaled("debit").notNull().default(0),
+    credit: scaled("credit").notNull().default(0),
+    createdAt: now(),
+  },
+  (table) => [
+    index("desktop_journal_entry_lines_entry_idx").on(table.journalEntryId),
+    index("desktop_journal_entry_lines_account_idx").on(table.organizationId, table.accountId),
+    check("desktop_journal_entry_lines_debit_check", sql`${table.debit} >= 0`),
+    check("desktop_journal_entry_lines_credit_check", sql`${table.credit} >= 0`),
+    check("desktop_journal_entry_lines_side_check", sql`(${table.debit} > 0 AND ${table.credit} = 0) OR (${table.credit} > 0 AND ${table.debit} = 0)`),
+  ],
+);
+
 export const documentSequences = sqliteTable(
   "document_sequences",
   {
