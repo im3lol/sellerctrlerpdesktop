@@ -572,6 +572,73 @@ export const desktopSalesOrderLines = sqliteTable(
   ],
 );
 
+export const desktopSalesDeliveries = sqliteTable(
+  "desktop_sales_deliveries",
+  {
+    id: id(),
+    organizationId: text("organization_id")
+      .notNull()
+      .references(() => organizations.id, { onDelete: "cascade" }),
+    number: text("number").notNull(),
+    salesOrderId: text("sales_order_id")
+      .notNull()
+      .references(() => desktopSalesOrders.id, { onDelete: "restrict" }),
+    customerId: text("customer_id")
+      .notNull()
+      .references(() => businessPartners.id, { onDelete: "restrict" }),
+    deliveryDate: text("delivery_date").notNull(),
+    status: text("status").notNull().default("DRAFT"),
+    notes: text("notes"),
+    totalQuantity: scaled("total_quantity").notNull().default(0),
+    totalValue: scaled("total_value").notNull().default(0),
+    createdBy: text("created_by").references(() => users.id, { onDelete: "set null" }),
+    confirmedAt: timestamp("confirmed_at"),
+    createdAt: now(),
+    updatedAt: updatedAt(),
+  },
+  (table) => [
+    uniqueIndex("desktop_sales_deliveries_org_number_idx").on(table.organizationId, table.number),
+    index("desktop_sales_deliveries_order_idx").on(table.salesOrderId),
+    check("desktop_sales_deliveries_status_check", sql`${table.status} IN ('DRAFT', 'CONFIRMED', 'CANCELLED')`),
+  ],
+);
+
+export const desktopSalesDeliveryLines = sqliteTable(
+  "desktop_sales_delivery_lines",
+  {
+    id: id(),
+    salesDeliveryId: text("sales_delivery_id")
+      .notNull()
+      .references(() => desktopSalesDeliveries.id, { onDelete: "cascade" }),
+    salesOrderLineId: text("sales_order_line_id")
+      .notNull()
+      .references(() => desktopSalesOrderLines.id, { onDelete: "restrict" }),
+    organizationId: text("organization_id")
+      .notNull()
+      .references(() => organizations.id, { onDelete: "cascade" }),
+    itemId: text("item_id")
+      .notNull()
+      .references(() => items.id, { onDelete: "restrict" }),
+    warehouseId: text("warehouse_id")
+      .notNull()
+      .references(() => warehouses.id, { onDelete: "restrict" }),
+    itemCode: text("item_code").notNull(),
+    externalCodes: text("external_codes", { mode: "json" }).$type<string[]>().notNull().default(sql`'[]'`),
+    orderedQuantity: scaled("ordered_quantity").notNull(),
+    previouslyDeliveredQuantity: scaled("previously_delivered_quantity").notNull().default(0),
+    deliveredQuantity: scaled("delivered_quantity").notNull(),
+    availableQuantity: scaled("available_quantity").notNull().default(0),
+    unitCost: scaled("unit_cost").notNull().default(0),
+    valueChange: scaled("value_change").notNull().default(0),
+    createdAt: now(),
+  },
+  (table) => [
+    index("desktop_sales_delivery_lines_delivery_idx").on(table.salesDeliveryId),
+    index("desktop_sales_delivery_lines_order_line_idx").on(table.salesOrderLineId),
+    check("desktop_sales_delivery_lines_qty_check", sql`${table.deliveredQuantity} > 0`),
+  ],
+);
+
 export const desktopStockMovements = sqliteTable(
   "desktop_stock_movements",
   {

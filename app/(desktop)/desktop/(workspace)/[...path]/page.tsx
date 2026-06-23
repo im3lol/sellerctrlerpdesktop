@@ -5,6 +5,7 @@ import { DesktopConfirmButton } from "@/components/desktop/erp/desktop-confirm-b
 import { DesktopOrderForm } from "@/components/desktop/erp/desktop-order-form";
 import { DesktopPurchaseInvoiceForm } from "@/components/desktop/erp/desktop-purchase-invoice-form";
 import { DesktopPurchaseReceiptForm } from "@/components/desktop/erp/desktop-purchase-receipt-form";
+import { DesktopSalesDeliveryForm } from "@/components/desktop/erp/desktop-sales-delivery-form";
 import { DesktopSupplierPaymentForm } from "@/components/desktop/erp/desktop-supplier-payment-form";
 import { Icon } from "@/components/icon";
 import { PageHeader } from "@/components/page-header";
@@ -21,12 +22,15 @@ import {
   getDesktopPurchaseReceipt,
   getDesktopPurchaseReceiptDraftData,
   getDesktopSalesOrder,
+  getDesktopSalesDelivery,
+  getDesktopSalesDeliveryDraftData,
   getDesktopSupplierPayment,
   getDesktopSupplierPaymentDraftData,
   listDesktopPurchaseInvoices,
   listDesktopPurchaseOrders,
   listDesktopPurchaseReceipts,
   listDesktopSalesOrders,
+  listDesktopSalesDeliveries,
   listDesktopSupplierPayments,
 } from "@/lib/desktop/erp-data";
 import { getDesktopCurrentUser } from "@/lib/desktop/session";
@@ -104,6 +108,19 @@ async function DesktopSupplierPaymentNewPage() {
         <Badge variant="secondary">SP draft</Badge>
       </PageHeader>
       <DesktopSupplierPaymentForm invoices={invoices} />
+    </div>
+  );
+}
+
+async function DesktopSalesDeliveryNewPage() {
+  const organization = await requireDesktopOrg();
+  const orders = await getDesktopSalesDeliveryDraftData(organization.id);
+  return (
+    <div className="space-y-6">
+      <PageHeader title="أمر صرف جديد" description="صرف مرتبط بأمر بيع مؤكد. الحفظ مسودة، والتأكيد فقط يخصم المخزون.">
+        <Badge variant="secondary">DN draft</Badge>
+      </PageHeader>
+      <DesktopSalesDeliveryForm orders={orders} />
     </div>
   );
 }
@@ -307,6 +324,47 @@ async function DesktopSalesOrdersPage() {
   );
 }
 
+async function DesktopSalesDeliveriesPage() {
+  const organization = await requireDesktopOrg();
+  const deliveries = await listDesktopSalesDeliveries(organization.id);
+  return (
+    <div className="space-y-6">
+      <PageHeader title="أوامر الصرف" description="أوامر صرف المبيعات المحلية المرتبطة بأوامر البيع">
+        <Button asChild><Link href="/desktop/erp/sales/deliveries/new">أمر صرف جديد</Link></Button>
+      </PageHeader>
+      <Card className="overflow-hidden p-0">
+        <Table>
+          <TableHeader>
+            <TableRow>
+              <TableHead className="text-start">الرقم</TableHead>
+              <TableHead className="text-start">أمر البيع</TableHead>
+              <TableHead className="text-start">العميل</TableHead>
+              <TableHead className="text-start">التاريخ</TableHead>
+              <TableHead className="text-start">الحالة</TableHead>
+              <TableHead className="text-start">الكمية</TableHead>
+              <TableHead className="text-start">قيمة الحركة</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {deliveries.map((delivery) => (
+              <TableRow key={delivery.number}>
+                <TableCell><Link className="font-semibold text-primary" href={`/desktop/erp/sales/deliveries/${delivery.number}`}>{delivery.number}</Link></TableCell>
+                <TableCell>{delivery.orderNumber}</TableCell>
+                <TableCell>{delivery.customerName}</TableCell>
+                <TableCell>{delivery.deliveryDate}</TableCell>
+                <TableCell><Badge variant={delivery.status === "DRAFT" ? "secondary" : "default"}>{delivery.status}</Badge></TableCell>
+                <TableCell>{Number(fromScaledInteger(delivery.totalQuantity)).toLocaleString("ar-EG-u-nu-latn", { maximumFractionDigits: 3 })}</TableCell>
+                <TableCell>{money(delivery.totalValue)}</TableCell>
+              </TableRow>
+            ))}
+            {!deliveries.length && <TableRow><TableCell colSpan={7} className="py-8 text-center text-muted-foreground">لا توجد أوامر صرف بعد</TableCell></TableRow>}
+          </TableBody>
+        </Table>
+      </Card>
+    </div>
+  );
+}
+
 async function DesktopPurchaseReceiptDetailPage({ number }: { number: string }) {
   const organization = await requireDesktopOrg();
   const receipt = await getDesktopPurchaseReceipt(organization.id, number);
@@ -464,6 +522,52 @@ async function DesktopSalesOrderDetailPage({ number }: { number: string }) {
   );
 }
 
+async function DesktopSalesDeliveryDetailPage({ number }: { number: string }) {
+  const organization = await requireDesktopOrg();
+  const delivery = await getDesktopSalesDelivery(organization.id, number);
+  if (!delivery) return <DesktopSalesDeliveriesPage />;
+  return (
+    <div className="space-y-6">
+      <PageHeader title={`أمر صرف ${delivery.number}`} description={`${delivery.customerName} | أمر ${delivery.orderNumber} | ${delivery.deliveryDate}`}>
+        <Badge variant={delivery.status === "DRAFT" ? "secondary" : "default"}>{delivery.status}</Badge>
+        {delivery.status === "DRAFT" && <DesktopConfirmButton type="salesDelivery" number={delivery.number} />}
+      </PageHeader>
+      <Card className="overflow-hidden p-0">
+        <Table>
+          <TableHeader>
+            <TableRow>
+              <TableHead className="text-start">الصنف</TableHead>
+              <TableHead className="text-start">الكود</TableHead>
+              <TableHead className="text-start">المستودع</TableHead>
+              <TableHead className="text-start">كمية الأمر</TableHead>
+              <TableHead className="text-start">صرف سابقًا</TableHead>
+              <TableHead className="text-start">كمية الصرف</TableHead>
+              <TableHead className="text-start">المتاح قبل الصرف</TableHead>
+              <TableHead className="text-start">تكلفة الوحدة</TableHead>
+              <TableHead className="text-start">قيمة الحركة</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {delivery.lines.map((line, index) => (
+              <TableRow key={`${line.itemCode}-${index}`}>
+                <TableCell>{line.itemName}</TableCell>
+                <TableCell className="font-mono text-xs">{line.itemCode}</TableCell>
+                <TableCell>{line.warehouseName}</TableCell>
+                <TableCell>{line.orderedQuantity}</TableCell>
+                <TableCell>{line.previouslyDeliveredQuantity}</TableCell>
+                <TableCell>{line.deliveredQuantity}</TableCell>
+                <TableCell>{line.availableQuantity}</TableCell>
+                <TableCell>{displayMoney(line.unitCost)}</TableCell>
+                <TableCell className="font-semibold">{displayMoney(line.valueChange)}</TableCell>
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
+      </Card>
+    </div>
+  );
+}
+
 function DesktopOrderDetailTotals({
   order,
   includeShipping,
@@ -526,11 +630,13 @@ export default async function DesktopModulePage({ params }: { params: Promise<{ 
   if (originalPath === "/erp/purchases/invoices/new") return <DesktopPurchaseInvoiceNewPage />;
   if (originalPath === "/erp/purchases/payments/new") return <DesktopSupplierPaymentNewPage />;
   if (originalPath === "/erp/sales/orders/new") return <DesktopSalesOrderNewPage />;
+  if (originalPath === "/erp/sales/deliveries/new") return <DesktopSalesDeliveryNewPage />;
   if (originalPath === "/erp/purchases/orders") return <DesktopPurchaseOrdersPage />;
   if (originalPath === "/erp/purchases/receipts") return <DesktopPurchaseReceiptsPage />;
   if (originalPath === "/erp/purchases/invoices") return <DesktopPurchaseInvoicesPage />;
   if (originalPath === "/erp/purchases/payments") return <DesktopSupplierPaymentsPage />;
   if (originalPath === "/erp/sales/orders") return <DesktopSalesOrdersPage />;
+  if (originalPath === "/erp/sales/deliveries") return <DesktopSalesDeliveriesPage />;
   if (path.length === 4 && path[0] === "erp" && path[1] === "purchases" && path[2] === "orders") {
     return <DesktopPurchaseOrderDetailPage number={path[3]} />;
   }
@@ -545,6 +651,9 @@ export default async function DesktopModulePage({ params }: { params: Promise<{ 
   }
   if (path.length === 4 && path[0] === "erp" && path[1] === "sales" && path[2] === "orders") {
     return <DesktopSalesOrderDetailPage number={path[3]} />;
+  }
+  if (path.length === 4 && path[0] === "erp" && path[1] === "sales" && path[2] === "deliveries") {
+    return <DesktopSalesDeliveryDetailPage number={path[3]} />;
   }
   const section = NAV.find(
     (candidate) =>
