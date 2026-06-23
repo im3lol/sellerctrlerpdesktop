@@ -18,6 +18,8 @@ import {
   desktopSalesInvoices,
   desktopSalesReturnLines,
   desktopSalesReturns,
+  desktopStockAdjustmentLines,
+  desktopStockAdjustments,
   desktopStockMovements,
   desktopStockTransferLines,
   desktopStockTransfers,
@@ -251,6 +253,35 @@ export type DesktopStockTransferDetail = {
     externalCodes: string[];
     quantity: number;
     availableQuantity: number;
+    unitCost: number;
+    lineValue: number;
+  }[];
+};
+
+export type DesktopStockAdjustmentRow = {
+  number: string;
+  adjustmentDate: string;
+  status: string;
+  reason: string;
+  totalValue: number;
+};
+
+export type DesktopStockAdjustmentDetail = {
+  number: string;
+  adjustmentDate: string;
+  status: string;
+  reason: string;
+  notes: string | null;
+  totalValue: number;
+  lines: {
+    itemCode: string;
+    itemName: string;
+    warehouseName: string;
+    externalCodes: string[];
+    mode: string;
+    enteredValue: number;
+    availableQuantity: number;
+    deltaQuantity: number;
     unitCost: number;
     lineValue: number;
   }[];
@@ -1597,6 +1628,82 @@ export async function getDesktopStockTransfer(organizationId: string, number: st
       lineValue: toNumber(line.lineValue),
     })),
   } satisfies DesktopStockTransferDetail;
+}
+
+export async function listDesktopStockAdjustments(organizationId: string) {
+  const rows = await getDesktopDrizzle().db
+    .select({
+      number: desktopStockAdjustments.number,
+      adjustmentDate: desktopStockAdjustments.adjustmentDate,
+      status: desktopStockAdjustments.status,
+      reason: desktopStockAdjustments.reason,
+      totalValue: desktopStockAdjustments.totalValue,
+    })
+    .from(desktopStockAdjustments)
+    .where(eq(desktopStockAdjustments.organizationId, organizationId))
+    .orderBy(sql`${desktopStockAdjustments.createdAt} DESC`);
+
+  return rows.map((row): DesktopStockAdjustmentRow => ({
+    ...row,
+    totalValue: toNumber(row.totalValue),
+  }));
+}
+
+export async function getDesktopStockAdjustment(organizationId: string, number: string) {
+  const { db } = getDesktopDrizzle();
+  const [adjustment] = await db
+    .select({
+      id: desktopStockAdjustments.id,
+      number: desktopStockAdjustments.number,
+      adjustmentDate: desktopStockAdjustments.adjustmentDate,
+      status: desktopStockAdjustments.status,
+      reason: desktopStockAdjustments.reason,
+      notes: desktopStockAdjustments.notes,
+      totalValue: desktopStockAdjustments.totalValue,
+    })
+    .from(desktopStockAdjustments)
+    .where(sql`${desktopStockAdjustments.organizationId} = ${organizationId} AND ${desktopStockAdjustments.number} = ${number}`)
+    .limit(1);
+  if (!adjustment) return null;
+
+  const lines = await db
+    .select({
+      itemCode: desktopStockAdjustmentLines.itemCode,
+      itemName: items.nameAr,
+      warehouseName: warehouses.nameAr,
+      externalCodes: desktopStockAdjustmentLines.externalCodes,
+      mode: desktopStockAdjustmentLines.mode,
+      enteredValue: desktopStockAdjustmentLines.enteredValue,
+      availableQuantity: desktopStockAdjustmentLines.availableQuantity,
+      deltaQuantity: desktopStockAdjustmentLines.deltaQuantity,
+      unitCost: desktopStockAdjustmentLines.unitCost,
+      lineValue: desktopStockAdjustmentLines.lineValue,
+    })
+    .from(desktopStockAdjustmentLines)
+    .innerJoin(items, eq(items.id, desktopStockAdjustmentLines.itemId))
+    .innerJoin(warehouses, eq(warehouses.id, desktopStockAdjustmentLines.warehouseId))
+    .where(eq(desktopStockAdjustmentLines.stockAdjustmentId, adjustment.id));
+
+  return {
+    number: adjustment.number,
+    adjustmentDate: adjustment.adjustmentDate,
+    status: adjustment.status,
+    reason: adjustment.reason,
+    notes: adjustment.notes,
+    totalValue: toNumber(adjustment.totalValue),
+    lines: lines.map((line) => ({
+      itemCode: line.itemCode,
+      itemName: line.itemName ?? line.itemCode,
+      warehouseName: line.warehouseName,
+      externalCodes: line.externalCodes,
+      mode: line.mode,
+      enteredValue: toNumber(line.enteredValue),
+      availableQuantity: toNumber(line.availableQuantity),
+      deltaQuantity: toNumber(line.deltaQuantity),
+      unitCost: toNumber(line.unitCost),
+      lineValue: toNumber(line.lineValue),
+    })),
+  } satisfies DesktopStockAdjustmentDetail;
 }
 
 export async function getDesktopPurchaseReceipt(organizationId: string, number: string) {

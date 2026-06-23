@@ -164,6 +164,21 @@ const stockTransferSchema = z.object({
   lines: z.array(stockTransferLineSchema).min(1),
 });
 
+const stockAdjustmentLineSchema = z.object({
+  itemId: z.string().uuid(),
+  warehouseId: z.string().uuid(),
+  mode: z.enum(["set", "delta"]).default("delta"),
+  value: decimal,
+  unitCost: decimal.min(0).optional(),
+});
+
+const stockAdjustmentSchema = z.object({
+  adjustmentDate: z.string().min(8),
+  reason: z.string().min(1),
+  notes: z.string().optional(),
+  lines: z.array(stockAdjustmentLineSchema).min(1),
+});
+
 type DbRow = Record<string, unknown>;
 
 async function requireDesktopContext() {
@@ -603,6 +618,112 @@ export async function createDesktopStockTransferAction(input: unknown): Promise<
   });
   revalidatePath("/desktop/erp/inventory/transfers");
   redirect(`/desktop/erp/inventory/transfers/${number}`);
+}
+
+export async function createDesktopStockAdjustmentAction(input: unknown): Promise<DesktopDocumentActionState> {
+  const parsed = stockAdjustmentSchema.safeParse(input);
+  if (!parsed.success) return { ok: false, error: parsed.error.issues[0]?.message ?? "Invalid stock adjustment" };
+
+  const { user, organization } = await requireDesktopContext();
+  const { sqlite, db } = getDesktopDrizzle();
+  const adjustmentId = randomUUID();
+  let number = "";
+
+  try {
+    sqlite.exec("BEGIN IMMEDIATE");
+    number = nextDocumentNumber("AJ", organization.id);
+
+    let totalValue = 0;
+    const lineRows = parsed.data.lines.map((line) => {
+      const warehouse = sqlite
+        .prepare("SELECT id FROM warehouses WHERE id = ? AND organization_id = ? AND is_active = 1")
+        .get(line.warehouseId, organization.id);
+      if (!warehouse) throw new Error("INVALID_WAREHOUSE");
+
+      const item = itemSnapshot(line.itemId, organization.id);
+      const stock = availableQuantity(line.itemId, line.warehouseId);
+      const enteredValue = toScaledInteger(line.value);
+      const deltaQuantity = line.mode === "set" ? enteredValue - stock.quantity : enteredValue;
+      if (deltaQuantity < 0 && Math.abs(deltaQuantity) > stock.quantity) throw new Error("INSUFFICIENT_STOCK");
+      const unitCost = toScaledInteger(line.unitCost ?? 0) || stock.avgCost;
+      const lineValue = scaledLineValue(Math.abs(deltaQuantity), unitCost);
+      totalValue += lineValue;
+      return {
+        id: randomUUID(),
+        itemId: line.itemId,
+        warehouseId: line.warehouseId,
+        item,
+        mode: line.mode,
+        enteredValue,
+        availableQuantity: stock.quantity,
+        deltaQuantity,
+        unitCost,
+        lineValue,
+      };
+    });
+    if (!lineRows.some((line) => line.deltaQuantity !== 0)) throw new Error("NO_ADJUSTMENT_DELTA");
+
+    sqlite
+      .prepare(`
+        INSERT INTO desktop_stock_adjustments(
+          id, organization_id, number, adjustment_date, status, reason, notes,
+          total_value, created_by
+        ) VALUES (?, ?, ?, ?, 'DRAFT', ?, ?, ?, ?)
+      `)
+      .run(
+        adjustmentId,
+        organization.id,
+        number,
+        parsed.data.adjustmentDate,
+        parsed.data.reason,
+        parsed.data.notes ?? null,
+        totalValue,
+        user.id,
+      );
+
+    const insertLine = sqlite.prepare(`
+      INSERT INTO desktop_stock_adjustment_lines(
+        id, stock_adjustment_id, organization_id, item_id, warehouse_id,
+        item_code, external_codes, mode, entered_value, available_quantity,
+        delta_quantity, unit_cost, line_value
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+    for (const line of lineRows) {
+      insertLine.run(
+        line.id,
+        adjustmentId,
+        organization.id,
+        line.itemId,
+        line.warehouseId,
+        line.item.code,
+        JSON.stringify(line.item.externalCodes),
+        line.mode,
+        line.enteredValue,
+        line.availableQuantity,
+        line.deltaQuantity,
+        line.unitCost,
+        line.lineValue,
+      );
+    }
+    sqlite.exec("COMMIT");
+  } catch (error) {
+    sqlite.exec("ROLLBACK");
+    return { ok: false, error: error instanceof Error ? error.message : "Could not save stock adjustment" };
+  }
+
+  await db.insert(auditLogs).values({
+    id: randomUUID(),
+    organizationId: organization.id,
+    userId: user.id,
+    action: "CREATE",
+    entityType: "DESKTOP_STOCK_ADJUSTMENT",
+    entityId: adjustmentId,
+    entityNumber: number,
+    summary: "تم حفظ تسوية مخزون محلية كمسودة",
+    metadata: { status: "DRAFT", reason: parsed.data.reason },
+  });
+  revalidatePath("/desktop/erp/inventory/adjustments");
+  redirect(`/desktop/erp/inventory/adjustments/${number}`);
 }
 
 export async function createDesktopPurchaseReceiptAction(input: unknown): Promise<DesktopDocumentActionState> {
@@ -1882,6 +2003,103 @@ function confirmStockTransfer(number: string, organizationId: string, userId: st
   }
 }
 
+function confirmStockAdjustment(number: string, organizationId: string, userId: string): DesktopConfirmInternalState {
+  const { sqlite } = getDesktopDrizzle();
+  const adjustment = sqlite
+    .prepare("SELECT id, status FROM desktop_stock_adjustments WHERE organization_id = ? AND number = ?")
+    .get(organizationId, number) as DbRow | undefined;
+  if (!adjustment) return { ok: false, error: "Document not found" };
+  if (adjustment.status !== "DRAFT") return { ok: false, error: "Only draft documents can be confirmed" };
+
+  const lines = sqlite
+    .prepare(`
+      SELECT id, item_id, warehouse_id, mode, entered_value, unit_cost
+      FROM desktop_stock_adjustment_lines
+      WHERE stock_adjustment_id = ?
+    `)
+    .all(String(adjustment.id)) as DbRow[];
+  if (!lines.length) return { ok: false, error: "Stock adjustment has no lines" };
+
+  sqlite.exec("BEGIN IMMEDIATE");
+  try {
+    let totalValue = 0;
+    for (const line of lines) {
+      const itemId = String(line.item_id);
+      const warehouseId = String(line.warehouse_id);
+      const current = sqlite
+        .prepare("SELECT id, quantity, avg_cost FROM item_balances WHERE item_id = ? AND warehouse_id = ?")
+        .get(itemId, warehouseId) as DbRow | undefined;
+      const currentQuantity = Number(current?.quantity ?? 0);
+      const currentCost = Number(current?.avg_cost ?? 0);
+      const enteredValue = Number(line.entered_value ?? 0);
+      const deltaQuantity = String(line.mode) === "set" ? enteredValue - currentQuantity : enteredValue;
+      if (deltaQuantity === 0) continue;
+      if (deltaQuantity < 0 && Math.abs(deltaQuantity) > currentQuantity) throw new Error("INSUFFICIENT_STOCK");
+
+      const providedCost = Number(line.unit_cost ?? 0);
+      const unitCost = deltaQuantity > 0 ? (providedCost > 0 ? providedCost : currentCost) : currentCost;
+      const lineValue = scaledLineValue(Math.abs(deltaQuantity), unitCost);
+      totalValue += lineValue;
+
+      if (deltaQuantity > 0) {
+        if (current) {
+          const newQuantity = currentQuantity + deltaQuantity;
+          const newCost = newQuantity > 0
+            ? Math.round((scaledLineValue(currentQuantity, currentCost) + lineValue) * 10_000 / newQuantity)
+            : unitCost;
+          sqlite
+            .prepare("UPDATE item_balances SET quantity = ?, avg_cost = ?, updated_at = ? WHERE id = ?")
+            .run(newQuantity, newCost, Date.now(), String(current.id));
+        } else {
+          sqlite
+            .prepare("INSERT INTO item_balances(id, item_id, warehouse_id, quantity, avg_cost, updated_at) VALUES (?, ?, ?, ?, ?, ?)")
+            .run(randomUUID(), itemId, warehouseId, deltaQuantity, unitCost, Date.now());
+        }
+      } else {
+        if (!current) throw new Error("INSUFFICIENT_STOCK");
+        sqlite
+          .prepare("UPDATE item_balances SET quantity = ?, updated_at = ? WHERE id = ?")
+          .run(currentQuantity - Math.abs(deltaQuantity), Date.now(), String(current.id));
+      }
+
+      sqlite
+        .prepare("UPDATE desktop_stock_adjustment_lines SET available_quantity = ?, delta_quantity = ?, unit_cost = ?, line_value = ? WHERE id = ?")
+        .run(currentQuantity, deltaQuantity, unitCost, lineValue, String(line.id));
+      sqlite
+        .prepare(`
+          INSERT INTO desktop_stock_movements(
+            id, organization_id, item_id, warehouse_id, direction, quantity, unit_cost,
+            value_change, source_type, source_id, source_number, source_line_id, created_by
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'STOCK_ADJUSTMENT', ?, ?, ?, ?)
+        `)
+        .run(
+          randomUUID(),
+          organizationId,
+          itemId,
+          warehouseId,
+          deltaQuantity > 0 ? "IN" : "OUT",
+          Math.abs(deltaQuantity),
+          unitCost,
+          deltaQuantity > 0 ? lineValue : -Math.abs(lineValue),
+          String(adjustment.id),
+          number,
+          String(line.id),
+          userId,
+        );
+    }
+    if (totalValue === 0) throw new Error("NO_ADJUSTMENT_DELTA");
+
+    sqlite
+      .prepare("UPDATE desktop_stock_adjustments SET status = 'CONFIRMED', total_value = ?, confirmed_at = ?, updated_at = ? WHERE id = ?")
+      .run(totalValue, Date.now(), Date.now(), String(adjustment.id));
+    sqlite.exec("COMMIT");
+    return { ok: true, entityId: String(adjustment.id) };
+  } catch (error) {
+    sqlite.exec("ROLLBACK");
+    return { ok: false, error: error instanceof Error ? error.message : "Could not confirm stock adjustment" };
+  }
+}
+
 function confirmCustomerReceipt(number: string, organizationId: string): DesktopConfirmInternalState {
   const { sqlite } = getDesktopDrizzle();
   const receipt = sqlite
@@ -1995,8 +2213,8 @@ function confirmPurchaseReceipt(number: string, organizationId: string, userId: 
   }
 }
 
-export async function confirmDesktopDocumentAction(input: { type: "purchase" | "sales" | "purchaseReceipt" | "purchaseInvoice" | "supplierPayment" | "purchaseReturn" | "salesDelivery" | "salesInvoice" | "customerReceipt" | "salesReturn" | "stockTransfer"; number: string }): Promise<DesktopDocumentActionState> {
-  const parsed = z.object({ type: z.enum(["purchase", "sales", "purchaseReceipt", "purchaseInvoice", "supplierPayment", "purchaseReturn", "salesDelivery", "salesInvoice", "customerReceipt", "salesReturn", "stockTransfer"]), number: z.string().min(3) }).safeParse(input);
+export async function confirmDesktopDocumentAction(input: { type: "purchase" | "sales" | "purchaseReceipt" | "purchaseInvoice" | "supplierPayment" | "purchaseReturn" | "salesDelivery" | "salesInvoice" | "customerReceipt" | "salesReturn" | "stockTransfer" | "stockAdjustment"; number: string }): Promise<DesktopDocumentActionState> {
+  const parsed = z.object({ type: z.enum(["purchase", "sales", "purchaseReceipt", "purchaseInvoice", "supplierPayment", "purchaseReturn", "salesDelivery", "salesInvoice", "customerReceipt", "salesReturn", "stockTransfer", "stockAdjustment"]), number: z.string().min(3) }).safeParse(input);
   if (!parsed.success) return { ok: false, error: "Invalid document" };
   const { user, organization } = await requireDesktopContext();
   const { sqlite, db } = getDesktopDrizzle();
@@ -2126,6 +2344,26 @@ export async function confirmDesktopDocumentAction(input: { type: "purchase" | "
     });
     revalidatePath(`/desktop/erp/inventory/transfers/${parsed.data.number}`);
     revalidatePath("/desktop/erp/inventory/transfers");
+    revalidatePath("/desktop/erp/inventory/stock");
+    revalidatePath("/desktop/erp/inventory/ledger");
+    return { ok: true };
+  }
+  if (parsed.data.type === "stockAdjustment") {
+    const confirmed = confirmStockAdjustment(parsed.data.number, organization.id, user.id);
+    if (!confirmed.ok) return confirmed;
+    await db.insert(auditLogs).values({
+      id: randomUUID(),
+      organizationId: organization.id,
+      userId: user.id,
+      action: "CONFIRM",
+      entityType: "DESKTOP_STOCK_ADJUSTMENT",
+      entityId: confirmed.entityId,
+      entityNumber: parsed.data.number,
+      summary: "تم تأكيد تسوية مخزون محلية وتحديث الرصيد",
+      metadata: { status: "CONFIRMED", stockMovement: true },
+    });
+    revalidatePath(`/desktop/erp/inventory/adjustments/${parsed.data.number}`);
+    revalidatePath("/desktop/erp/inventory/adjustments");
     revalidatePath("/desktop/erp/inventory/stock");
     revalidatePath("/desktop/erp/inventory/ledger");
     return { ok: true };

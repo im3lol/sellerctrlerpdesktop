@@ -10,6 +10,7 @@ import { DesktopPurchaseReturnForm } from "@/components/desktop/erp/desktop-purc
 import { DesktopSalesDeliveryForm } from "@/components/desktop/erp/desktop-sales-delivery-form";
 import { DesktopSalesInvoiceForm } from "@/components/desktop/erp/desktop-sales-invoice-form";
 import { DesktopSalesReturnForm } from "@/components/desktop/erp/desktop-sales-return-form";
+import { DesktopStockAdjustmentForm } from "@/components/desktop/erp/desktop-stock-adjustment-form";
 import { DesktopStockTransferForm } from "@/components/desktop/erp/desktop-stock-transfer-form";
 import { DesktopSupplierPaymentForm } from "@/components/desktop/erp/desktop-supplier-payment-form";
 import { Icon } from "@/components/icon";
@@ -37,6 +38,7 @@ import {
   getDesktopSalesInvoiceDraftData,
   getDesktopSalesReturn,
   getDesktopSalesReturnDraftData,
+  getDesktopStockAdjustment,
   getDesktopStockTransfer,
   getDesktopSupplierPayment,
   getDesktopSupplierPaymentDraftData,
@@ -51,6 +53,7 @@ import {
   listDesktopSalesReturns,
   listDesktopStockBalances,
   listDesktopStockMovements,
+  listDesktopStockAdjustments,
   listDesktopStockTransfers,
   listDesktopSupplierPayments,
 } from "@/lib/desktop/erp-data";
@@ -67,6 +70,7 @@ const STOCK_SOURCE_LABELS: Record<string, string> = {
   SALES_RETURN: "مرتجع مبيعات",
   PURCHASE_RETURN: "مرتجع مشتريات",
   STOCK_TRANSFER: "تحويل مخزني",
+  STOCK_ADJUSTMENT: "تسوية مخزون",
 };
 
 async function requireDesktopOrg() {
@@ -216,6 +220,19 @@ async function DesktopStockTransferNewPage() {
         <Badge variant="secondary">TR draft</Badge>
       </PageHeader>
       <DesktopStockTransferForm organizationName={organization.nameAr} warehouses={data.warehouses} items={data.items} />
+    </div>
+  );
+}
+
+async function DesktopStockAdjustmentNewPage() {
+  const organization = await requireDesktopOrg();
+  const data = await getDesktopErpDraftData(organization.id);
+  return (
+    <div className="space-y-6">
+      <PageHeader title="تسوية مخزون جديدة" description="جرد أو تصحيح رصيد. الحفظ مسودة، والتأكيد فقط هو الذي يحدث الرصيد ودفتر المخزون.">
+        <Badge variant="secondary">AJ draft</Badge>
+      </PageHeader>
+      <DesktopStockAdjustmentForm organizationName={organization.nameAr} warehouses={data.warehouses} items={data.items} />
     </div>
   );
 }
@@ -833,6 +850,94 @@ async function DesktopStockTransferDetailPage({ number }: { number: string }) {
   );
 }
 
+async function DesktopStockAdjustmentsPage() {
+  const organization = await requireDesktopOrg();
+  const adjustments = await listDesktopStockAdjustments(organization.id);
+  return (
+    <div className="space-y-6">
+      <PageHeader title="تسويات المخزون" description="مسودات وتأكيدات الجرد وتصحيح الرصيد داخل تطبيق Desktop">
+        <Button asChild><Link href="/desktop/erp/inventory/adjustments/new">تسوية مخزون جديدة</Link></Button>
+      </PageHeader>
+      <Card className="overflow-hidden p-0">
+        <Table>
+          <TableHeader>
+            <TableRow>
+              <TableHead className="text-start">الرقم</TableHead>
+              <TableHead className="text-start">التاريخ</TableHead>
+              <TableHead className="text-start">السبب</TableHead>
+              <TableHead className="text-start">الحالة</TableHead>
+              <TableHead className="text-start">قيمة التسوية</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {adjustments.map((adjustment) => (
+              <TableRow key={adjustment.number}>
+                <TableCell><Link className="font-semibold text-primary" href={`/desktop/erp/inventory/adjustments/${adjustment.number}`}>{adjustment.number}</Link></TableCell>
+                <TableCell>{adjustment.adjustmentDate}</TableCell>
+                <TableCell>{adjustment.reason}</TableCell>
+                <TableCell><Badge variant={adjustment.status === "DRAFT" ? "secondary" : "default"}>{adjustment.status}</Badge></TableCell>
+                <TableCell>{displayMoney(adjustment.totalValue)}</TableCell>
+              </TableRow>
+            ))}
+            {!adjustments.length && <TableRow><TableCell colSpan={5} className="py-8 text-center text-muted-foreground">لا توجد تسويات مخزون بعد</TableCell></TableRow>}
+          </TableBody>
+        </Table>
+      </Card>
+    </div>
+  );
+}
+
+async function DesktopStockAdjustmentDetailPage({ number }: { number: string }) {
+  const organization = await requireDesktopOrg();
+  const adjustment = await getDesktopStockAdjustment(organization.id, number);
+  if (!adjustment) return <DesktopStockAdjustmentsPage />;
+  return (
+    <div className="space-y-6">
+      <PageHeader title={`تسوية مخزون ${adjustment.number}`} description={`${adjustment.reason} | ${adjustment.adjustmentDate} | ${adjustment.notes ?? "بدون ملاحظات"}`}>
+        <Badge variant={adjustment.status === "DRAFT" ? "secondary" : "default"}>{adjustment.status}</Badge>
+        {adjustment.status === "DRAFT" && <DesktopConfirmButton type="stockAdjustment" number={adjustment.number} />}
+      </PageHeader>
+      <Card className="overflow-hidden p-0">
+        <Table>
+          <TableHeader>
+            <TableRow>
+              <TableHead className="text-start">الصنف</TableHead>
+              <TableHead className="text-start">الكود</TableHead>
+              <TableHead className="text-start">الأكواد</TableHead>
+              <TableHead className="text-start">المستودع</TableHead>
+              <TableHead className="text-start">الوضع</TableHead>
+              <TableHead className="text-start">القيمة المدخلة</TableHead>
+              <TableHead className="text-start">المتاح وقت الحفظ</TableHead>
+              <TableHead className="text-start">الفرق</TableHead>
+              <TableHead className="text-start">التكلفة</TableHead>
+              <TableHead className="text-start">القيمة</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {adjustment.lines.map((line, index) => (
+              <TableRow key={`${line.itemCode}-${index}`}>
+                <TableCell>{line.itemName}</TableCell>
+                <TableCell className="font-mono text-xs">{line.itemCode}</TableCell>
+                <TableCell className="max-w-72 truncate text-xs text-muted-foreground">{line.externalCodes.join(" | ") || "-"}</TableCell>
+                <TableCell>{line.warehouseName}</TableCell>
+                <TableCell>{line.mode === "set" ? "تعيين الرصيد" : "فرق +/-"}</TableCell>
+                <TableCell>{displayQty(line.enteredValue)}</TableCell>
+                <TableCell>{displayQty(line.availableQuantity)}</TableCell>
+                <TableCell className={line.deltaQuantity < 0 ? "text-destructive" : "text-primary"}>{displayQty(line.deltaQuantity)}</TableCell>
+                <TableCell>{displayMoney(line.unitCost)}</TableCell>
+                <TableCell className="font-semibold">{displayMoney(line.lineValue)}</TableCell>
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
+      </Card>
+      <Card className="ms-auto max-w-md p-5 text-sm">
+        <div className="flex justify-between"><span>قيمة التسوية</span><strong>{displayMoney(adjustment.totalValue)}</strong></div>
+      </Card>
+    </div>
+  );
+}
+
 async function DesktopPurchaseReceiptDetailPage({ number }: { number: string }) {
   const organization = await requireDesktopOrg();
   const receipt = await getDesktopPurchaseReceipt(organization.id, number);
@@ -1283,6 +1388,7 @@ export default async function DesktopModulePage({ params }: { params: Promise<{ 
   if (originalPath === "/erp/sales/returns/new") return <DesktopSalesReturnNewPage />;
   if (originalPath === "/erp/sales/receipts/new") return <DesktopCustomerReceiptNewPage />;
   if (originalPath === "/erp/inventory/transfers/new") return <DesktopStockTransferNewPage />;
+  if (originalPath === "/erp/inventory/adjustments/new") return <DesktopStockAdjustmentNewPage />;
   if (originalPath === "/erp/purchases/orders") return <DesktopPurchaseOrdersPage />;
   if (originalPath === "/erp/purchases/receipts") return <DesktopPurchaseReceiptsPage />;
   if (originalPath === "/erp/purchases/invoices") return <DesktopPurchaseInvoicesPage />;
@@ -1291,6 +1397,7 @@ export default async function DesktopModulePage({ params }: { params: Promise<{ 
   if (originalPath === "/erp/inventory/stock") return <DesktopInventoryStockPage />;
   if (originalPath === "/erp/inventory/ledger") return <DesktopInventoryLedgerPage />;
   if (originalPath === "/erp/inventory/transfers") return <DesktopStockTransfersPage />;
+  if (originalPath === "/erp/inventory/adjustments") return <DesktopStockAdjustmentsPage />;
   if (originalPath === "/erp/sales/orders") return <DesktopSalesOrdersPage />;
   if (originalPath === "/erp/sales/deliveries") return <DesktopSalesDeliveriesPage />;
   if (originalPath === "/erp/sales/invoices") return <DesktopSalesInvoicesPage />;
@@ -1328,6 +1435,9 @@ export default async function DesktopModulePage({ params }: { params: Promise<{ 
   }
   if (path.length === 4 && path[0] === "erp" && path[1] === "inventory" && path[2] === "transfers") {
     return <DesktopStockTransferDetailPage number={path[3]} />;
+  }
+  if (path.length === 4 && path[0] === "erp" && path[1] === "inventory" && path[2] === "adjustments") {
+    return <DesktopStockAdjustmentDetailPage number={path[3]} />;
   }
   const section = NAV.find(
     (candidate) =>
