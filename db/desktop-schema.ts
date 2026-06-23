@@ -332,6 +332,76 @@ export const desktopPurchaseOrderLines = sqliteTable(
   ],
 );
 
+export const desktopPurchaseReceipts = sqliteTable(
+  "desktop_purchase_receipts",
+  {
+    id: id(),
+    organizationId: text("organization_id")
+      .notNull()
+      .references(() => organizations.id, { onDelete: "cascade" }),
+    number: text("number").notNull(),
+    purchaseOrderId: text("purchase_order_id")
+      .notNull()
+      .references(() => desktopPurchaseOrders.id, { onDelete: "restrict" }),
+    supplierId: text("supplier_id")
+      .notNull()
+      .references(() => businessPartners.id, { onDelete: "restrict" }),
+    warehouseId: text("warehouse_id")
+      .notNull()
+      .references(() => warehouses.id, { onDelete: "restrict" }),
+    receiptDate: text("receipt_date").notNull(),
+    status: text("status").notNull().default("DRAFT"),
+    notes: text("notes"),
+    totalQuantity: scaled("total_quantity").notNull().default(0),
+    totalValue: scaled("total_value").notNull().default(0),
+    createdBy: text("created_by").references(() => users.id, { onDelete: "set null" }),
+    confirmedAt: timestamp("confirmed_at"),
+    createdAt: now(),
+    updatedAt: updatedAt(),
+  },
+  (table) => [
+    uniqueIndex("desktop_purchase_receipts_org_number_idx").on(table.organizationId, table.number),
+    index("desktop_purchase_receipts_order_idx").on(table.purchaseOrderId),
+    check("desktop_purchase_receipts_status_check", sql`${table.status} IN ('DRAFT', 'CONFIRMED', 'CANCELLED')`),
+  ],
+);
+
+export const desktopPurchaseReceiptLines = sqliteTable(
+  "desktop_purchase_receipt_lines",
+  {
+    id: id(),
+    purchaseReceiptId: text("purchase_receipt_id")
+      .notNull()
+      .references(() => desktopPurchaseReceipts.id, { onDelete: "cascade" }),
+    purchaseOrderLineId: text("purchase_order_line_id")
+      .notNull()
+      .references(() => desktopPurchaseOrderLines.id, { onDelete: "restrict" }),
+    organizationId: text("organization_id")
+      .notNull()
+      .references(() => organizations.id, { onDelete: "cascade" }),
+    itemId: text("item_id")
+      .notNull()
+      .references(() => items.id, { onDelete: "restrict" }),
+    warehouseId: text("warehouse_id")
+      .notNull()
+      .references(() => warehouses.id, { onDelete: "restrict" }),
+    itemCode: text("item_code").notNull(),
+    externalCodes: text("external_codes", { mode: "json" }).$type<string[]>().notNull().default(sql`'[]'`),
+    orderedQuantity: scaled("ordered_quantity").notNull(),
+    previouslyReceivedQuantity: scaled("previously_received_quantity").notNull().default(0),
+    receivedQuantity: scaled("received_quantity").notNull(),
+    availableQuantity: scaled("available_quantity").notNull().default(0),
+    unitCost: scaled("unit_cost").notNull().default(0),
+    lineValue: scaled("line_value").notNull().default(0),
+    createdAt: now(),
+  },
+  (table) => [
+    index("desktop_purchase_receipt_lines_receipt_idx").on(table.purchaseReceiptId),
+    index("desktop_purchase_receipt_lines_order_line_idx").on(table.purchaseOrderLineId),
+    check("desktop_purchase_receipt_lines_qty_check", sql`${table.receivedQuantity} > 0`),
+  ],
+);
+
 export const desktopSalesOrders = sqliteTable(
   "desktop_sales_orders",
   {
@@ -392,6 +462,37 @@ export const desktopSalesOrderLines = sqliteTable(
   (table) => [
     index("desktop_sales_order_lines_order_idx").on(table.salesOrderId),
     check("desktop_sales_order_lines_qty_check", sql`${table.quantity} > 0`),
+  ],
+);
+
+export const desktopStockMovements = sqliteTable(
+  "desktop_stock_movements",
+  {
+    id: id(),
+    organizationId: text("organization_id")
+      .notNull()
+      .references(() => organizations.id, { onDelete: "cascade" }),
+    itemId: text("item_id")
+      .notNull()
+      .references(() => items.id, { onDelete: "restrict" }),
+    warehouseId: text("warehouse_id")
+      .notNull()
+      .references(() => warehouses.id, { onDelete: "restrict" }),
+    direction: text("direction").notNull(),
+    quantity: scaled("quantity").notNull(),
+    unitCost: scaled("unit_cost").notNull().default(0),
+    valueChange: scaled("value_change").notNull().default(0),
+    sourceType: text("source_type").notNull(),
+    sourceId: text("source_id").notNull(),
+    sourceNumber: text("source_number").notNull(),
+    sourceLineId: text("source_line_id"),
+    createdBy: text("created_by").references(() => users.id, { onDelete: "set null" }),
+    createdAt: now(),
+  },
+  (table) => [
+    index("desktop_stock_movements_item_idx").on(table.organizationId, table.itemId, table.createdAt),
+    index("desktop_stock_movements_source_idx").on(table.sourceType, table.sourceId),
+    check("desktop_stock_movements_direction_check", sql`${table.direction} IN ('IN', 'OUT')`),
   ],
 );
 
