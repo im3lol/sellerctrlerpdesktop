@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { connection } from "next/server";
 import { NAV } from "@/components/app-shell/nav-config";
+import { DesktopCustomerReceiptForm } from "@/components/desktop/erp/desktop-customer-receipt-form";
 import { DesktopConfirmButton } from "@/components/desktop/erp/desktop-confirm-button";
 import { DesktopOrderForm } from "@/components/desktop/erp/desktop-order-form";
 import { DesktopPurchaseInvoiceForm } from "@/components/desktop/erp/desktop-purchase-invoice-form";
@@ -16,6 +17,8 @@ import { Card } from "@/components/ui/card";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import {
   getDesktopActiveOrganization,
+  getDesktopCustomerReceipt,
+  getDesktopCustomerReceiptDraftData,
   getDesktopErpDraftData,
   getDesktopPurchaseInvoice,
   getDesktopPurchaseInvoiceDraftData,
@@ -32,6 +35,7 @@ import {
   listDesktopPurchaseInvoices,
   listDesktopPurchaseOrders,
   listDesktopPurchaseReceipts,
+  listDesktopCustomerReceipts,
   listDesktopSalesOrders,
   listDesktopSalesDeliveries,
   listDesktopSalesInvoices,
@@ -138,6 +142,19 @@ async function DesktopSalesInvoiceNewPage() {
         <Badge variant="secondary">SI draft</Badge>
       </PageHeader>
       <DesktopSalesInvoiceForm deliveries={deliveries} />
+    </div>
+  );
+}
+
+async function DesktopCustomerReceiptNewPage() {
+  const organization = await requireDesktopOrg();
+  const invoices = await getDesktopCustomerReceiptDraftData(organization.id);
+  return (
+    <div className="space-y-6">
+      <PageHeader title="سند تحصيل عميل جديد" description="سند تحصيل مرتبط بفاتورة بيع مؤكدة وغير محصلة. الحفظ مسودة، والتأكيد يحدث حالة التحصيل فقط.">
+        <Badge variant="secondary">CR draft</Badge>
+      </PageHeader>
+      <DesktopCustomerReceiptForm invoices={invoices} />
     </div>
   );
 }
@@ -425,6 +442,47 @@ async function DesktopSalesInvoicesPage() {
   );
 }
 
+async function DesktopCustomerReceiptsPage() {
+  const organization = await requireDesktopOrg();
+  const receipts = await listDesktopCustomerReceipts(organization.id);
+  return (
+    <div className="space-y-6">
+      <PageHeader title="سندات التحصيل" description="سندات تحصيل العملاء المحلية المرتبطة بفواتير البيع">
+        <Button asChild><Link href="/desktop/erp/sales/receipts/new">سند تحصيل جديد</Link></Button>
+      </PageHeader>
+      <Card className="overflow-hidden p-0">
+        <Table>
+          <TableHeader>
+            <TableRow>
+              <TableHead className="text-start">الرقم</TableHead>
+              <TableHead className="text-start">الفاتورة</TableHead>
+              <TableHead className="text-start">العميل</TableHead>
+              <TableHead className="text-start">التاريخ</TableHead>
+              <TableHead className="text-start">الحالة</TableHead>
+              <TableHead className="text-start">الطريقة</TableHead>
+              <TableHead className="text-start">المبلغ</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {receipts.map((receipt) => (
+              <TableRow key={receipt.number}>
+                <TableCell><Link className="font-semibold text-primary" href={`/desktop/erp/sales/receipts/${receipt.number}`}>{receipt.number}</Link></TableCell>
+                <TableCell>{receipt.invoiceNumber}</TableCell>
+                <TableCell>{receipt.customerName}</TableCell>
+                <TableCell>{receipt.receiptDate}</TableCell>
+                <TableCell><Badge variant={receipt.status === "DRAFT" ? "secondary" : "default"}>{receipt.status}</Badge></TableCell>
+                <TableCell>{receipt.method}</TableCell>
+                <TableCell>{money(receipt.amount)}</TableCell>
+              </TableRow>
+            ))}
+            {!receipts.length && <TableRow><TableCell colSpan={7} className="py-8 text-center text-muted-foreground">لا توجد سندات تحصيل بعد</TableCell></TableRow>}
+          </TableBody>
+        </Table>
+      </Card>
+    </div>
+  );
+}
+
 async function DesktopPurchaseReceiptDetailPage({ number }: { number: string }) {
   const organization = await requireDesktopOrg();
   const receipt = await getDesktopPurchaseReceipt(organization.id, number);
@@ -679,6 +737,32 @@ async function DesktopSalesInvoiceDetailPage({ number }: { number: string }) {
   );
 }
 
+async function DesktopCustomerReceiptDetailPage({ number }: { number: string }) {
+  const organization = await requireDesktopOrg();
+  const receipt = await getDesktopCustomerReceipt(organization.id, number);
+  if (!receipt) return <DesktopCustomerReceiptsPage />;
+  return (
+    <div className="space-y-6">
+      <PageHeader title={`سند تحصيل ${receipt.number}`} description={`${receipt.customerName} | فاتورة ${receipt.invoiceNumber} | ${receipt.receiptDate}`}>
+        <Badge variant={receipt.status === "DRAFT" ? "secondary" : "default"}>{receipt.status}</Badge>
+        {receipt.status === "DRAFT" && <DesktopConfirmButton type="customerReceipt" number={receipt.number} />}
+      </PageHeader>
+      <Card className="p-5">
+        <div className="grid gap-4 lg:grid-cols-4">
+          <div><p className="text-sm text-muted-foreground">طريقة التحصيل</p><p className="font-semibold">{receipt.method}</p></div>
+          <div><p className="text-sm text-muted-foreground">المرجع</p><p className="font-semibold">{receipt.reference ?? "-"}</p></div>
+          <div><p className="text-sm text-muted-foreground">إجمالي الفاتورة</p><p className="font-semibold">{displayMoney(receipt.invoiceTotal)}</p></div>
+          <div><p className="text-sm text-muted-foreground">محصل سابقا</p><p className="font-semibold">{displayMoney(receipt.previouslyReceived)}</p></div>
+        </div>
+      </Card>
+      <Card className="ms-auto max-w-md p-5 text-sm">
+        <div className="flex justify-between"><span>المتبقي قبل السند</span><strong>{displayMoney(receipt.invoiceTotal - receipt.previouslyReceived)}</strong></div>
+        <div className="mt-3 flex justify-between border-t pt-3 text-base text-primary"><span>مبلغ السند</span><strong>{displayMoney(receipt.amount)}</strong></div>
+      </Card>
+    </div>
+  );
+}
+
 function DesktopOrderDetailTotals({
   order,
   includeShipping,
@@ -743,6 +827,7 @@ export default async function DesktopModulePage({ params }: { params: Promise<{ 
   if (originalPath === "/erp/sales/orders/new") return <DesktopSalesOrderNewPage />;
   if (originalPath === "/erp/sales/deliveries/new") return <DesktopSalesDeliveryNewPage />;
   if (originalPath === "/erp/sales/invoices/new") return <DesktopSalesInvoiceNewPage />;
+  if (originalPath === "/erp/sales/receipts/new") return <DesktopCustomerReceiptNewPage />;
   if (originalPath === "/erp/purchases/orders") return <DesktopPurchaseOrdersPage />;
   if (originalPath === "/erp/purchases/receipts") return <DesktopPurchaseReceiptsPage />;
   if (originalPath === "/erp/purchases/invoices") return <DesktopPurchaseInvoicesPage />;
@@ -750,6 +835,7 @@ export default async function DesktopModulePage({ params }: { params: Promise<{ 
   if (originalPath === "/erp/sales/orders") return <DesktopSalesOrdersPage />;
   if (originalPath === "/erp/sales/deliveries") return <DesktopSalesDeliveriesPage />;
   if (originalPath === "/erp/sales/invoices") return <DesktopSalesInvoicesPage />;
+  if (originalPath === "/erp/sales/receipts") return <DesktopCustomerReceiptsPage />;
   if (path.length === 4 && path[0] === "erp" && path[1] === "purchases" && path[2] === "orders") {
     return <DesktopPurchaseOrderDetailPage number={path[3]} />;
   }
@@ -770,6 +856,9 @@ export default async function DesktopModulePage({ params }: { params: Promise<{ 
   }
   if (path.length === 4 && path[0] === "erp" && path[1] === "sales" && path[2] === "invoices") {
     return <DesktopSalesInvoiceDetailPage number={path[3]} />;
+  }
+  if (path.length === 4 && path[0] === "erp" && path[1] === "sales" && path[2] === "receipts") {
+    return <DesktopCustomerReceiptDetailPage number={path[3]} />;
   }
   const section = NAV.find(
     (candidate) =>

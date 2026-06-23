@@ -710,6 +710,42 @@ export const desktopSalesInvoiceLines = sqliteTable(
   ],
 );
 
+export const desktopCustomerReceipts = sqliteTable(
+  "desktop_customer_receipts",
+  {
+    id: id(),
+    organizationId: text("organization_id")
+      .notNull()
+      .references(() => organizations.id, { onDelete: "cascade" }),
+    number: text("number").notNull(),
+    salesInvoiceId: text("sales_invoice_id")
+      .notNull()
+      .references(() => desktopSalesInvoices.id, { onDelete: "restrict" }),
+    customerId: text("customer_id")
+      .notNull()
+      .references(() => businessPartners.id, { onDelete: "restrict" }),
+    receiptDate: text("receipt_date").notNull(),
+    status: text("status").notNull().default("DRAFT"),
+    method: text("method").notNull().default("CASH"),
+    reference: text("reference"),
+    notes: text("notes"),
+    invoiceTotal: scaled("invoice_total").notNull().default(0),
+    previouslyReceived: scaled("previously_received").notNull().default(0),
+    amount: scaled("amount").notNull(),
+    createdBy: text("created_by").references(() => users.id, { onDelete: "set null" }),
+    confirmedAt: timestamp("confirmed_at"),
+    createdAt: now(),
+    updatedAt: updatedAt(),
+  },
+  (table) => [
+    uniqueIndex("desktop_customer_receipts_org_number_idx").on(table.organizationId, table.number),
+    index("desktop_customer_receipts_invoice_idx").on(table.salesInvoiceId),
+    check("desktop_customer_receipts_status_check", sql`${table.status} IN ('DRAFT', 'CONFIRMED', 'CANCELLED')`),
+    check("desktop_customer_receipts_method_check", sql`${table.method} IN ('CASH', 'BANK', 'CARD', 'WALLET', 'OTHER')`),
+    check("desktop_customer_receipts_amount_check", sql`${table.amount} > 0`),
+  ],
+);
+
 export const desktopStockMovements = sqliteTable(
   "desktop_stock_movements",
   {

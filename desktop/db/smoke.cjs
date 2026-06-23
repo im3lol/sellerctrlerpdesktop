@@ -33,7 +33,7 @@ try {
   assert.equal(local.health.quickCheck, "ok");
   assert.equal(
     local.database.prepare("SELECT count(*) AS count FROM _desktop_migrations").get().count,
-    9,
+    10,
   );
   assert.equal(
     local.database.prepare("SELECT count(*) AS count FROM organization_members").get().count,
@@ -64,7 +64,7 @@ try {
   local.close();
 
   const reopened = openLocalDatabase({ databasePath, migrationsDir });
-  assert.equal(reopened.database.prepare("SELECT count(*) AS count FROM _desktop_migrations").get().count, 9);
+  assert.equal(reopened.database.prepare("SELECT count(*) AS count FROM _desktop_migrations").get().count, 10);
   reopened.close();
 
   const backup = new DatabaseSync(backupPath, { readOnly: true });
