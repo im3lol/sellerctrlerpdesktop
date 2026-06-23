@@ -287,6 +287,16 @@ export type DesktopStockAdjustmentDetail = {
   }[];
 };
 
+export type DesktopReorderAlertRow = {
+  itemCode: string;
+  itemName: string;
+  onHand: number;
+  minStock: number;
+  maxStock: number | null;
+  suggestedQuantity: number;
+  status: "OUT" | "LOW";
+};
+
 export async function getDesktopActiveOrganization(userId: string) {
   const { db } = getDesktopDrizzle();
   const [organization] = await db
@@ -1704,6 +1714,53 @@ export async function getDesktopStockAdjustment(organizationId: string, number: 
       lineValue: toNumber(line.lineValue),
     })),
   } satisfies DesktopStockAdjustmentDetail;
+}
+
+export async function listDesktopReorderAlerts(organizationId: string) {
+  const [itemRows, balanceRows] = await Promise.all([
+    getDesktopDrizzle().db
+      .select({
+        id: items.id,
+        code: items.code,
+        nameAr: items.nameAr,
+        nameEn: items.nameEn,
+        minStock: items.minStock,
+        maxStock: items.maxStock,
+      })
+      .from(items)
+      .where(sql`${items.organizationId} = ${organizationId} AND ${items.isActive} = 1`)
+      .orderBy(sql`${items.code} ASC`),
+    getDesktopDrizzle().db
+      .select({
+        itemId: itemBalances.itemId,
+        quantity: sql<number>`COALESCE(SUM(${itemBalances.quantity}), 0)`,
+      })
+      .from(itemBalances)
+      .innerJoin(items, eq(items.id, itemBalances.itemId))
+      .where(eq(items.organizationId, organizationId))
+      .groupBy(itemBalances.itemId),
+  ]);
+
+  const quantityByItem = new Map(balanceRows.map((row) => [row.itemId, toNumber(row.quantity)]));
+  return itemRows
+    .map((item): DesktopReorderAlertRow | null => {
+      const onHand = quantityByItem.get(item.id) ?? 0;
+      const minStock = toNumber(item.minStock);
+      const maxStock = item.maxStock == null ? null : toNumber(item.maxStock);
+      if (minStock <= 0 || onHand > minStock) return null;
+      const suggestedQuantity = maxStock && maxStock > onHand ? maxStock - onHand : Math.max(minStock - onHand, 0);
+      return {
+        itemCode: item.code,
+        itemName: item.nameAr ?? item.nameEn ?? item.code,
+        onHand,
+        minStock,
+        maxStock,
+        suggestedQuantity,
+        status: onHand <= 0 ? "OUT" : "LOW",
+      };
+    })
+    .filter((row): row is DesktopReorderAlertRow => row !== null)
+    .sort((a, b) => a.onHand - b.onHand || a.itemCode.localeCompare(b.itemCode));
 }
 
 export async function getDesktopPurchaseReceipt(organizationId: string, number: string) {

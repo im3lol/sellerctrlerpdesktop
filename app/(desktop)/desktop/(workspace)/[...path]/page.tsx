@@ -51,6 +51,7 @@ import {
   listDesktopSalesDeliveries,
   listDesktopSalesInvoices,
   listDesktopSalesReturns,
+  listDesktopReorderAlerts,
   listDesktopStockBalances,
   listDesktopStockMovements,
   listDesktopStockAdjustments,
@@ -938,6 +939,55 @@ async function DesktopStockAdjustmentDetailPage({ number }: { number: string }) 
   );
 }
 
+async function DesktopInventoryReorderPage() {
+  const organization = await requireDesktopOrg();
+  const alerts = await listDesktopReorderAlerts(organization.id);
+  const outCount = alerts.filter((row) => row.status === "OUT").length;
+  const lowCount = alerts.length - outCount;
+  const suggestedTotal = alerts.reduce((sum, row) => sum + row.suggestedQuantity, 0);
+  return (
+    <div className="space-y-6">
+      <PageHeader title="تنبيهات إعادة الطلب" description={`${alerts.length} صنف عند أو تحت حد الطلب في قاعدة الديسكتوب المحلية`}>
+        <Badge variant="secondary">Reorder alerts</Badge>
+      </PageHeader>
+      <div className="grid gap-4 md:grid-cols-3">
+        <Card className="p-5"><p className="text-sm text-muted-foreground">أصناف نافدة</p><p className="text-2xl font-bold text-destructive">{outCount}</p></Card>
+        <Card className="p-5"><p className="text-sm text-muted-foreground">أصناف منخفضة</p><p className="text-2xl font-bold text-amber-600">{lowCount}</p></Card>
+        <Card className="p-5"><p className="text-sm text-muted-foreground">إجمالي مقترح طلبه</p><p className="text-2xl font-bold">{displayQty(suggestedTotal)}</p></Card>
+      </div>
+      <Card className="overflow-hidden p-0">
+        <Table>
+          <TableHeader>
+            <TableRow>
+              <TableHead className="text-start">الكود</TableHead>
+              <TableHead className="text-start">الصنف</TableHead>
+              <TableHead className="text-start">المتاح</TableHead>
+              <TableHead className="text-start">حد الطلب</TableHead>
+              <TableHead className="text-start">الحد الأقصى</TableHead>
+              <TableHead className="text-start">المقترح طلبه</TableHead>
+              <TableHead className="text-start">الحالة</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {alerts.map((row) => (
+              <TableRow key={row.itemCode}>
+                <TableCell className="font-mono text-xs">{row.itemCode}</TableCell>
+                <TableCell>{row.itemName}</TableCell>
+                <TableCell>{displayQty(row.onHand)}</TableCell>
+                <TableCell>{displayQty(row.minStock)}</TableCell>
+                <TableCell>{row.maxStock == null ? "-" : displayQty(row.maxStock)}</TableCell>
+                <TableCell className="font-semibold">{displayQty(row.suggestedQuantity)}</TableCell>
+                <TableCell>{row.status === "OUT" ? <Badge variant="destructive">نافد</Badge> : <Badge variant="secondary">منخفض</Badge>}</TableCell>
+              </TableRow>
+            ))}
+            {!alerts.length && <TableRow><TableCell colSpan={7} className="py-8 text-center text-muted-foreground">كل الأصناف فوق حد إعادة الطلب</TableCell></TableRow>}
+          </TableBody>
+        </Table>
+      </Card>
+    </div>
+  );
+}
+
 async function DesktopPurchaseReceiptDetailPage({ number }: { number: string }) {
   const organization = await requireDesktopOrg();
   const receipt = await getDesktopPurchaseReceipt(organization.id, number);
@@ -1398,6 +1448,7 @@ export default async function DesktopModulePage({ params }: { params: Promise<{ 
   if (originalPath === "/erp/inventory/ledger") return <DesktopInventoryLedgerPage />;
   if (originalPath === "/erp/inventory/transfers") return <DesktopStockTransfersPage />;
   if (originalPath === "/erp/inventory/adjustments") return <DesktopStockAdjustmentsPage />;
+  if (originalPath === "/erp/inventory/reorder") return <DesktopInventoryReorderPage />;
   if (originalPath === "/erp/sales/orders") return <DesktopSalesOrdersPage />;
   if (originalPath === "/erp/sales/deliveries") return <DesktopSalesDeliveriesPage />;
   if (originalPath === "/erp/sales/invoices") return <DesktopSalesInvoicesPage />;
