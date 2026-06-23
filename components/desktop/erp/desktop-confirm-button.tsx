@@ -6,7 +6,7 @@ import { toast } from "sonner";
 import { confirmDesktopDocumentAction } from "@/app/(desktop)/desktop/actions/erp-documents";
 import { Button } from "@/components/ui/button";
 
-export function DesktopConfirmButton({ type, number }: { type: "purchase" | "sales" | "purchaseReceipt" | "purchaseInvoice" | "supplierPayment" | "salesDelivery" | "salesInvoice" | "customerReceipt"; number: string }) {
+export function DesktopConfirmButton({ type, number }: { type: "purchase" | "sales" | "purchaseReceipt" | "purchaseInvoice" | "supplierPayment" | "salesDelivery" | "salesInvoice" | "customerReceipt" | "salesReturn"; number: string }) {
   const [pending, startTransition] = useTransition();
   return (
     <Button

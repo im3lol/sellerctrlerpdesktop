@@ -14,6 +14,8 @@ import {
   desktopSalesDeliveries,
   desktopSalesInvoiceLines,
   desktopSalesInvoices,
+  desktopSalesReturnLines,
+  desktopSalesReturns,
   desktopSupplierPayments,
   itemBalances,
   itemCodes,
@@ -149,6 +151,28 @@ export type DesktopSalesInvoiceDraftDelivery = {
     discountAmount: number;
     taxAmount: number;
     lineTotal: number;
+  }[];
+};
+
+export type DesktopSalesReturnDraftInvoice = {
+  id: string;
+  number: string;
+  deliveryNumber: string;
+  customerName: string;
+  invoiceDate: string;
+  lines: {
+    id: string;
+    itemId: string;
+    warehouseId: string;
+    warehouseName: string;
+    itemCode: string;
+    itemName: string;
+    externalCodes: string[];
+    invoicedQuantity: number;
+    previouslyReturnedQuantity: number;
+    remainingQuantity: number;
+    unitPrice: number;
+    unitCost: number;
   }[];
 };
 
@@ -713,6 +737,103 @@ export async function listDesktopSalesInvoices(organizationId: string) {
     .orderBy(sql`${desktopSalesInvoices.createdAt} DESC`);
 }
 
+export async function getDesktopSalesReturnDraftData(organizationId: string) {
+  const { db } = getDesktopDrizzle();
+  const invoiceRows = await db
+    .select({
+      id: desktopSalesInvoices.id,
+      number: desktopSalesInvoices.number,
+      deliveryNumber: desktopSalesDeliveries.number,
+      customerName: businessPartners.nameAr,
+      invoiceDate: desktopSalesInvoices.invoiceDate,
+    })
+    .from(desktopSalesInvoices)
+    .innerJoin(desktopSalesDeliveries, eq(desktopSalesDeliveries.id, desktopSalesInvoices.salesDeliveryId))
+    .innerJoin(businessPartners, eq(businessPartners.id, desktopSalesInvoices.customerId))
+    .where(sql`${desktopSalesInvoices.organizationId} = ${organizationId} AND ${desktopSalesInvoices.status} = 'CONFIRMED'`)
+    .orderBy(sql`${desktopSalesInvoices.createdAt} DESC`);
+
+  const returnedRows = await db
+    .select({
+      salesInvoiceLineId: desktopSalesReturnLines.salesInvoiceLineId,
+      quantity: sql<number>`COALESCE(SUM(${desktopSalesReturnLines.returnQuantity}), 0)`,
+    })
+    .from(desktopSalesReturnLines)
+    .innerJoin(desktopSalesReturns, eq(desktopSalesReturns.id, desktopSalesReturnLines.salesReturnId))
+    .where(sql`${desktopSalesReturns.organizationId} = ${organizationId} AND ${desktopSalesReturns.status} != 'CANCELLED'`)
+    .groupBy(desktopSalesReturnLines.salesInvoiceLineId);
+  const returnedByLine = new Map(returnedRows.map((row) => [row.salesInvoiceLineId, toNumber(row.quantity)]));
+
+  const lineRows = await db
+    .select({
+      id: desktopSalesInvoiceLines.id,
+      invoiceId: desktopSalesInvoiceLines.salesInvoiceId,
+      itemId: desktopSalesInvoiceLines.itemId,
+      warehouseId: desktopSalesDeliveryLines.warehouseId,
+      warehouseName: warehouses.nameAr,
+      itemCode: desktopSalesInvoiceLines.itemCode,
+      itemName: items.nameAr,
+      externalCodes: desktopSalesInvoiceLines.externalCodes,
+      invoicedQuantity: desktopSalesInvoiceLines.quantity,
+      unitPrice: desktopSalesInvoiceLines.unitPrice,
+      unitCost: desktopSalesDeliveryLines.unitCost,
+    })
+    .from(desktopSalesInvoiceLines)
+    .innerJoin(desktopSalesInvoices, eq(desktopSalesInvoices.id, desktopSalesInvoiceLines.salesInvoiceId))
+    .innerJoin(desktopSalesDeliveryLines, eq(desktopSalesDeliveryLines.id, desktopSalesInvoiceLines.salesDeliveryLineId))
+    .innerJoin(warehouses, eq(warehouses.id, desktopSalesDeliveryLines.warehouseId))
+    .innerJoin(items, eq(items.id, desktopSalesInvoiceLines.itemId))
+    .where(sql`${desktopSalesInvoices.organizationId} = ${organizationId} AND ${desktopSalesInvoices.status} = 'CONFIRMED'`);
+
+  const linesByInvoice = new Map<string, DesktopSalesReturnDraftInvoice["lines"]>();
+  for (const line of lineRows) {
+    const invoicedQuantity = toNumber(line.invoicedQuantity);
+    const previouslyReturnedQuantity = returnedByLine.get(line.id) ?? 0;
+    const remainingQuantity = Math.max(0, invoicedQuantity - previouslyReturnedQuantity);
+    if (remainingQuantity <= 0) continue;
+    const list = linesByInvoice.get(line.invoiceId) ?? [];
+    list.push({
+      id: line.id,
+      itemId: line.itemId,
+      warehouseId: line.warehouseId,
+      warehouseName: line.warehouseName ?? "-",
+      itemCode: line.itemCode,
+      itemName: line.itemName ?? line.itemCode,
+      externalCodes: line.externalCodes,
+      invoicedQuantity,
+      previouslyReturnedQuantity,
+      remainingQuantity,
+      unitPrice: toNumber(line.unitPrice),
+      unitCost: toNumber(line.unitCost),
+    });
+    linesByInvoice.set(line.invoiceId, list);
+  }
+
+  return invoiceRows
+    .map((invoice): DesktopSalesReturnDraftInvoice => ({ ...invoice, lines: linesByInvoice.get(invoice.id) ?? [] }))
+    .filter((invoice) => invoice.lines.length > 0);
+}
+
+export async function listDesktopSalesReturns(organizationId: string) {
+  return getDesktopDrizzle().db
+    .select({
+      number: desktopSalesReturns.number,
+      invoiceNumber: desktopSalesInvoices.number,
+      deliveryNumber: desktopSalesDeliveries.number,
+      returnDate: desktopSalesReturns.returnDate,
+      status: desktopSalesReturns.status,
+      customerName: businessPartners.nameAr,
+      grandTotal: desktopSalesReturns.grandTotal,
+      stockValue: desktopSalesReturns.stockValue,
+    })
+    .from(desktopSalesReturns)
+    .innerJoin(desktopSalesInvoices, eq(desktopSalesInvoices.id, desktopSalesReturns.salesInvoiceId))
+    .innerJoin(desktopSalesDeliveries, eq(desktopSalesDeliveries.id, desktopSalesReturns.salesDeliveryId))
+    .innerJoin(businessPartners, eq(businessPartners.id, desktopSalesReturns.customerId))
+    .where(eq(desktopSalesReturns.organizationId, organizationId))
+    .orderBy(sql`${desktopSalesReturns.createdAt} DESC`);
+}
+
 export async function getDesktopCustomerReceiptDraftData(organizationId: string) {
   const { db } = getDesktopDrizzle();
   const invoiceRows = await db
@@ -881,6 +1002,76 @@ export async function getDesktopSalesInvoice(organizationId: string, number: str
       discountAmount: toNumber(line.discountAmount),
       taxAmount: toNumber(line.taxAmount),
       lineTotal: toNumber(line.lineTotal),
+    })),
+  };
+}
+
+export async function getDesktopSalesReturn(organizationId: string, number: string) {
+  const { db } = getDesktopDrizzle();
+  const [salesReturn] = await db
+    .select({
+      id: desktopSalesReturns.id,
+      number: desktopSalesReturns.number,
+      invoiceNumber: desktopSalesInvoices.number,
+      deliveryNumber: desktopSalesDeliveries.number,
+      returnDate: desktopSalesReturns.returnDate,
+      status: desktopSalesReturns.status,
+      customerName: businessPartners.nameAr,
+      reason: desktopSalesReturns.reason,
+      subtotal: desktopSalesReturns.subtotal,
+      discountTotal: desktopSalesReturns.discountTotal,
+      taxTotal: desktopSalesReturns.taxTotal,
+      grandTotal: desktopSalesReturns.grandTotal,
+      stockValue: desktopSalesReturns.stockValue,
+      notes: desktopSalesReturns.notes,
+    })
+    .from(desktopSalesReturns)
+    .innerJoin(desktopSalesInvoices, eq(desktopSalesInvoices.id, desktopSalesReturns.salesInvoiceId))
+    .innerJoin(desktopSalesDeliveries, eq(desktopSalesDeliveries.id, desktopSalesReturns.salesDeliveryId))
+    .innerJoin(businessPartners, eq(businessPartners.id, desktopSalesReturns.customerId))
+    .where(sql`${desktopSalesReturns.organizationId} = ${organizationId} AND ${desktopSalesReturns.number} = ${number}`)
+    .limit(1);
+  if (!salesReturn) return null;
+  const lines = await db
+    .select({
+      itemCode: desktopSalesReturnLines.itemCode,
+      itemName: items.nameAr,
+      warehouseName: warehouses.nameAr,
+      externalCodes: desktopSalesReturnLines.externalCodes,
+      invoicedQuantity: desktopSalesReturnLines.invoicedQuantity,
+      previouslyReturnedQuantity: desktopSalesReturnLines.previouslyReturnedQuantity,
+      returnQuantity: desktopSalesReturnLines.returnQuantity,
+      unitPrice: desktopSalesReturnLines.unitPrice,
+      discountAmount: desktopSalesReturnLines.discountAmount,
+      taxAmount: desktopSalesReturnLines.taxAmount,
+      lineTotal: desktopSalesReturnLines.lineTotal,
+      unitCost: desktopSalesReturnLines.unitCost,
+      stockValue: desktopSalesReturnLines.stockValue,
+    })
+    .from(desktopSalesReturnLines)
+    .innerJoin(items, eq(items.id, desktopSalesReturnLines.itemId))
+    .innerJoin(warehouses, eq(warehouses.id, desktopSalesReturnLines.warehouseId))
+    .where(eq(desktopSalesReturnLines.salesReturnId, salesReturn.id));
+  return {
+    ...salesReturn,
+    subtotal: toNumber(salesReturn.subtotal),
+    discountTotal: toNumber(salesReturn.discountTotal),
+    taxTotal: toNumber(salesReturn.taxTotal),
+    grandTotal: toNumber(salesReturn.grandTotal),
+    stockValue: toNumber(salesReturn.stockValue),
+    lines: lines.map((line) => ({
+      ...line,
+      itemName: line.itemName ?? line.itemCode,
+      warehouseName: line.warehouseName ?? "-",
+      invoicedQuantity: toNumber(line.invoicedQuantity),
+      previouslyReturnedQuantity: toNumber(line.previouslyReturnedQuantity),
+      returnQuantity: toNumber(line.returnQuantity),
+      unitPrice: toNumber(line.unitPrice),
+      discountAmount: toNumber(line.discountAmount),
+      taxAmount: toNumber(line.taxAmount),
+      lineTotal: toNumber(line.lineTotal),
+      unitCost: toNumber(line.unitCost),
+      stockValue: toNumber(line.stockValue),
     })),
   };
 }
