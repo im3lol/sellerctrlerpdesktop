@@ -521,6 +521,82 @@ async function DesktopPurchasesDashboardPage() {
   );
 }
 
+async function DesktopSalesDashboardPage() {
+  const organization = await requireDesktopOrg();
+  const [orders, deliveries, invoices, receipts, returns] = await Promise.all([
+    listDesktopSalesOrders(organization.id),
+    listDesktopSalesDeliveries(organization.id),
+    listDesktopSalesInvoices(organization.id),
+    listDesktopCustomerReceipts(organization.id),
+    listDesktopSalesReturns(organization.id),
+  ]);
+  const confirmedOrders = orders.filter((row) => row.status === "CONFIRMED").length;
+  const draftOrders = orders.filter((row) => row.status === "DRAFT").length;
+  const unpaidInvoices = invoices.filter((row) => row.paymentStatus !== "PAID").length;
+  const salesValue = invoices.reduce((sum, row) => sum + Number(fromScaledInteger(row.grandTotal)), 0);
+  const returnValue = returns.reduce((sum, row) => sum + row.grandTotal, 0);
+  const cards = [
+    { label: "أوامر البيع", href: "/desktop/erp/sales/orders", icon: "ShoppingCart", value: orders.length, note: `${draftOrders} مسودة / ${confirmedOrders} مؤكد` },
+    { label: "أوامر الصرف", href: "/desktop/erp/sales/deliveries", icon: "Truck", value: deliveries.length, note: "تأكيدها يخصم المخزون" },
+    { label: "فواتير البيع", href: "/desktop/erp/sales/invoices", icon: "FileText", value: invoices.length, note: `${unpaidInvoices} غير محصل` },
+    { label: "سندات التحصيل", href: "/desktop/erp/sales/receipts", icon: "CreditCard", value: receipts.length, note: "تحديث حالة التحصيل فقط" },
+    { label: "مرتجعات المبيعات", href: "/desktop/erp/sales/returns", icon: "RotateCcw", value: returns.length, note: "إرجاع لنفس مستودع الصرف" },
+  ];
+  return (
+    <div className="space-y-6">
+      <PageHeader title="المبيعات" description="نظرة محلية على دورة البيع: أمر بيع، صرف، فاتورة، تحصيل، ومرتجع">
+        <Button asChild><Link href="/desktop/erp/sales/orders/new">أمر بيع جديد</Link></Button>
+      </PageHeader>
+      <div className="grid gap-4 md:grid-cols-4">
+        <Card className="p-5"><p className="text-sm text-muted-foreground">قيمة فواتير البيع</p><p className="text-2xl font-bold">{displayMoney(salesValue)}</p></Card>
+        <Card className="p-5"><p className="text-sm text-muted-foreground">قيمة المرتجعات</p><p className="text-2xl font-bold text-destructive">{displayMoney(returnValue)}</p></Card>
+        <Card className="p-5"><p className="text-sm text-muted-foreground">فواتير غير محصلة</p><p className="text-2xl font-bold text-amber-600">{unpaidInvoices}</p></Card>
+        <Card className="p-5"><p className="text-sm text-muted-foreground">مسودات أوامر البيع</p><p className="text-2xl font-bold">{draftOrders}</p></Card>
+      </div>
+      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+        {cards.map((entry) => (
+          <Link key={entry.href} href={entry.href} className="rounded-xl border bg-card p-4 transition hover:border-primary/40 hover:bg-accent/40">
+            <div className="mb-3 flex items-center justify-between">
+              <span className="flex items-center gap-3 font-medium"><Icon name={entry.icon} className="size-5 text-primary" />{entry.label}</span>
+              <Badge variant="secondary">{entry.value}</Badge>
+            </div>
+            <p className="text-sm text-muted-foreground">{entry.note}</p>
+          </Link>
+        ))}
+      </div>
+      <Card className="overflow-hidden p-0">
+        <div className="border-b p-4">
+          <h2 className="font-semibold">آخر أوامر البيع</h2>
+          <p className="text-sm text-muted-foreground">أحدث خمس مسودات أو أوامر مؤكدة</p>
+        </div>
+        <Table>
+          <TableHeader>
+            <TableRow>
+              <TableHead className="text-start">الرقم</TableHead>
+              <TableHead className="text-start">العميل</TableHead>
+              <TableHead className="text-start">التاريخ</TableHead>
+              <TableHead className="text-start">الحالة</TableHead>
+              <TableHead className="text-start">الإجمالي</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {orders.slice(0, 5).map((order) => (
+              <TableRow key={order.number}>
+                <TableCell><Link className="font-semibold text-primary" href={`/desktop/erp/sales/orders/${order.number}`}>{order.number}</Link></TableCell>
+                <TableCell>{order.customerName}</TableCell>
+                <TableCell>{order.orderDate}</TableCell>
+                <TableCell><Badge variant={order.status === "DRAFT" ? "secondary" : "default"}>{order.status}</Badge></TableCell>
+                <TableCell>{money(order.grandTotal)}</TableCell>
+              </TableRow>
+            ))}
+            {!orders.length && <TableRow><TableCell colSpan={5} className="py-8 text-center text-muted-foreground">لا توجد أوامر بيع بعد</TableCell></TableRow>}
+          </TableBody>
+        </Table>
+      </Card>
+    </div>
+  );
+}
+
 async function DesktopSalesOrdersPage() {
   const organization = await requireDesktopOrg();
   const orders = await listDesktopSalesOrders(organization.id);
@@ -1763,6 +1839,7 @@ export default async function DesktopModulePage({ params }: { params: Promise<{ 
   if (originalPath === "/erp/inventory/adjustments") return <DesktopStockAdjustmentsPage />;
   if (originalPath === "/erp/inventory/reorder") return <DesktopInventoryReorderPage />;
   if (originalPath === "/erp/inventory/items") return <DesktopInventoryItemsPage />;
+  if (originalPath === "/erp/sales") return <DesktopSalesDashboardPage />;
   if (originalPath === "/erp/sales/orders") return <DesktopSalesOrdersPage />;
   if (originalPath === "/erp/sales/deliveries") return <DesktopSalesDeliveriesPage />;
   if (originalPath === "/erp/sales/invoices") return <DesktopSalesInvoicesPage />;
