@@ -75,6 +75,15 @@ const purchaseInvoiceSchema = z.object({
   lines: z.array(purchaseInvoiceLineSchema).min(1),
 });
 
+const supplierPaymentSchema = z.object({
+  purchaseInvoiceId: z.string().uuid(),
+  paymentDate: z.string().min(8),
+  method: z.enum(["CASH", "BANK", "CARD", "WALLET", "OTHER"]),
+  reference: z.string().optional(),
+  notes: z.string().optional(),
+  amount: positiveDecimal,
+});
+
 type DbRow = Record<string, unknown>;
 
 async function requireDesktopContext() {
@@ -164,6 +173,11 @@ function scaledLineValue(quantity: number, unitCost: number) {
 }
 
 export type DesktopDocumentActionState = { ok: boolean; error?: string };
+type DesktopConfirmInternalState = DesktopDocumentActionState & {
+  entityId?: string;
+  invoiceId?: string;
+  paymentStatus?: string;
+};
 
 export async function createDesktopPurchaseOrderAction(input: unknown): Promise<DesktopDocumentActionState> {
   const parsed = purchaseOrderSchema.safeParse(input);
@@ -682,7 +696,131 @@ export async function createDesktopPurchaseInvoiceAction(input: unknown): Promis
   redirect(`/desktop/erp/purchases/invoices/${number}`);
 }
 
-function confirmPurchaseReceipt(number: string, organizationId: string, userId: string) {
+function confirmedPaidAmount(purchaseInvoiceId: string, organizationId: string) {
+  const { sqlite } = getDesktopDrizzle();
+  const row = sqlite
+    .prepare(`
+      SELECT COALESCE(SUM(amount), 0) AS amount
+      FROM desktop_supplier_payments
+      WHERE purchase_invoice_id = ? AND organization_id = ? AND status = 'CONFIRMED'
+    `)
+    .get(purchaseInvoiceId, organizationId) as DbRow | undefined;
+  return Number(row?.amount ?? 0);
+}
+
+export async function createDesktopSupplierPaymentAction(input: unknown): Promise<DesktopDocumentActionState> {
+  const parsed = supplierPaymentSchema.safeParse(input);
+  if (!parsed.success) return { ok: false, error: parsed.error.issues[0]?.message ?? "Invalid supplier payment" };
+
+  const { user, organization } = await requireDesktopContext();
+  const { sqlite, db } = getDesktopDrizzle();
+  const paymentId = randomUUID();
+  let number = "";
+
+  try {
+    sqlite.exec("BEGIN IMMEDIATE");
+    number = nextDocumentNumber("SP", organization.id);
+
+    const invoice = sqlite
+      .prepare(`
+        SELECT id, supplier_id, status, payment_status, grand_total
+        FROM desktop_purchase_invoices
+        WHERE id = ? AND organization_id = ?
+      `)
+      .get(parsed.data.purchaseInvoiceId, organization.id) as DbRow | undefined;
+    if (!invoice) throw new Error("PURCHASE_INVOICE_NOT_FOUND");
+    if (invoice.status !== "CONFIRMED") throw new Error("PURCHASE_INVOICE_MUST_BE_CONFIRMED");
+    if (invoice.payment_status === "PAID") throw new Error("PURCHASE_INVOICE_ALREADY_PAID");
+
+    const invoiceTotal = Number(invoice.grand_total ?? 0);
+    const previouslyPaid = confirmedPaidAmount(parsed.data.purchaseInvoiceId, organization.id);
+    const amount = toScaledInteger(parsed.data.amount);
+    if (amount > invoiceTotal - previouslyPaid) throw new Error("PAYMENT_EXCEEDS_REMAINING_AMOUNT");
+
+    sqlite
+      .prepare(`
+        INSERT INTO desktop_supplier_payments(
+          id, organization_id, number, purchase_invoice_id, supplier_id, payment_date, status,
+          method, reference, notes, invoice_total, previously_paid, amount, created_by
+        ) VALUES (?, ?, ?, ?, ?, ?, 'DRAFT', ?, ?, ?, ?, ?, ?, ?)
+      `)
+      .run(
+        paymentId,
+        organization.id,
+        number,
+        parsed.data.purchaseInvoiceId,
+        String(invoice.supplier_id),
+        parsed.data.paymentDate,
+        parsed.data.method,
+        parsed.data.reference?.trim() || null,
+        parsed.data.notes ?? null,
+        invoiceTotal,
+        previouslyPaid,
+        amount,
+        user.id,
+      );
+    sqlite.exec("COMMIT");
+  } catch (error) {
+    sqlite.exec("ROLLBACK");
+    return { ok: false, error: error instanceof Error ? error.message : "Could not save supplier payment" };
+  }
+
+  await db.insert(auditLogs).values({
+    id: randomUUID(),
+    organizationId: organization.id,
+    userId: user.id,
+    action: "CREATE",
+    entityType: "DESKTOP_SUPPLIER_PAYMENT",
+    entityId: paymentId,
+    entityNumber: number,
+    summary: "تم حفظ سند دفع مورد محلي كمسودة",
+    metadata: { status: "DRAFT" },
+  });
+  revalidatePath("/desktop/erp/purchases/payments");
+  redirect(`/desktop/erp/purchases/payments/${number}`);
+}
+
+function confirmSupplierPayment(number: string, organizationId: string): DesktopConfirmInternalState {
+  const { sqlite } = getDesktopDrizzle();
+  const payment = sqlite
+    .prepare(`
+      SELECT id, purchase_invoice_id, status, amount
+      FROM desktop_supplier_payments
+      WHERE organization_id = ? AND number = ?
+    `)
+    .get(organizationId, number) as DbRow | undefined;
+  if (!payment) return { ok: false, error: "Document not found" };
+  if (payment.status !== "DRAFT") return { ok: false, error: "Only draft documents can be confirmed" };
+
+  const invoice = sqlite
+    .prepare("SELECT id, grand_total, status FROM desktop_purchase_invoices WHERE id = ? AND organization_id = ?")
+    .get(String(payment.purchase_invoice_id), organizationId) as DbRow | undefined;
+  if (!invoice) return { ok: false, error: "Purchase invoice not found" };
+  if (invoice.status !== "CONFIRMED") return { ok: false, error: "Purchase invoice must be confirmed" };
+
+  const currentPaid = confirmedPaidAmount(String(payment.purchase_invoice_id), organizationId);
+  const newPaid = currentPaid + Number(payment.amount ?? 0);
+  const invoiceTotal = Number(invoice.grand_total ?? 0);
+  if (newPaid > invoiceTotal) return { ok: false, error: "Payment exceeds remaining amount" };
+  const paymentStatus = newPaid === invoiceTotal ? "PAID" : "PARTIAL";
+
+  sqlite.exec("BEGIN IMMEDIATE");
+  try {
+    sqlite
+      .prepare("UPDATE desktop_supplier_payments SET status = 'CONFIRMED', confirmed_at = ?, updated_at = ? WHERE id = ?")
+      .run(Date.now(), Date.now(), String(payment.id));
+    sqlite
+      .prepare("UPDATE desktop_purchase_invoices SET payment_status = ?, updated_at = ? WHERE id = ?")
+      .run(paymentStatus, Date.now(), String(payment.purchase_invoice_id));
+    sqlite.exec("COMMIT");
+    return { ok: true, entityId: String(payment.id), invoiceId: String(payment.purchase_invoice_id), paymentStatus };
+  } catch (error) {
+    sqlite.exec("ROLLBACK");
+    return { ok: false, error: error instanceof Error ? error.message : "Could not confirm supplier payment" };
+  }
+}
+
+function confirmPurchaseReceipt(number: string, organizationId: string, userId: string): DesktopConfirmInternalState {
   const { sqlite } = getDesktopDrizzle();
   const receipt = sqlite
     .prepare("SELECT id, status FROM desktop_purchase_receipts WHERE organization_id = ? AND number = ?")
@@ -755,8 +893,8 @@ function confirmPurchaseReceipt(number: string, organizationId: string, userId: 
   }
 }
 
-export async function confirmDesktopDocumentAction(input: { type: "purchase" | "sales" | "purchaseReceipt" | "purchaseInvoice"; number: string }) {
-  const parsed = z.object({ type: z.enum(["purchase", "sales", "purchaseReceipt", "purchaseInvoice"]), number: z.string().min(3) }).safeParse(input);
+export async function confirmDesktopDocumentAction(input: { type: "purchase" | "sales" | "purchaseReceipt" | "purchaseInvoice" | "supplierPayment"; number: string }): Promise<DesktopDocumentActionState> {
+  const parsed = z.object({ type: z.enum(["purchase", "sales", "purchaseReceipt", "purchaseInvoice", "supplierPayment"]), number: z.string().min(3) }).safeParse(input);
   if (!parsed.success) return { ok: false, error: "Invalid document" };
   const { user, organization } = await requireDesktopContext();
   const { sqlite, db } = getDesktopDrizzle();
@@ -776,6 +914,24 @@ export async function confirmDesktopDocumentAction(input: { type: "purchase" | "
     });
     revalidatePath(`/desktop/erp/purchases/receipts/${parsed.data.number}`);
     revalidatePath("/desktop/erp/inventory/stock");
+    return { ok: true };
+  }
+  if (parsed.data.type === "supplierPayment") {
+    const confirmed = confirmSupplierPayment(parsed.data.number, organization.id);
+    if (!confirmed.ok) return confirmed;
+    await db.insert(auditLogs).values({
+      id: randomUUID(),
+      organizationId: organization.id,
+      userId: user.id,
+      action: "CONFIRM",
+      entityType: "DESKTOP_SUPPLIER_PAYMENT",
+      entityId: confirmed.entityId,
+      entityNumber: parsed.data.number,
+      summary: "تم تأكيد سند دفع المورد وتحديث حالة دفع الفاتورة",
+      metadata: { status: "CONFIRMED", paymentStatus: confirmed.paymentStatus, invoiceId: confirmed.invoiceId },
+    });
+    revalidatePath(`/desktop/erp/purchases/payments/${parsed.data.number}`);
+    revalidatePath("/desktop/erp/purchases/invoices");
     return { ok: true };
   }
 

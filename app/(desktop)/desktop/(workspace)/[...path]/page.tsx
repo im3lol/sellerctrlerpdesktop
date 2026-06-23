@@ -5,6 +5,7 @@ import { DesktopConfirmButton } from "@/components/desktop/erp/desktop-confirm-b
 import { DesktopOrderForm } from "@/components/desktop/erp/desktop-order-form";
 import { DesktopPurchaseInvoiceForm } from "@/components/desktop/erp/desktop-purchase-invoice-form";
 import { DesktopPurchaseReceiptForm } from "@/components/desktop/erp/desktop-purchase-receipt-form";
+import { DesktopSupplierPaymentForm } from "@/components/desktop/erp/desktop-supplier-payment-form";
 import { Icon } from "@/components/icon";
 import { PageHeader } from "@/components/page-header";
 import { Badge } from "@/components/ui/badge";
@@ -20,10 +21,13 @@ import {
   getDesktopPurchaseReceipt,
   getDesktopPurchaseReceiptDraftData,
   getDesktopSalesOrder,
+  getDesktopSupplierPayment,
+  getDesktopSupplierPaymentDraftData,
   listDesktopPurchaseInvoices,
   listDesktopPurchaseOrders,
   listDesktopPurchaseReceipts,
   listDesktopSalesOrders,
+  listDesktopSupplierPayments,
 } from "@/lib/desktop/erp-data";
 import { getDesktopCurrentUser } from "@/lib/desktop/session";
 import { fromScaledInteger } from "@/lib/desktop/scaled-number";
@@ -87,6 +91,19 @@ async function DesktopPurchaseInvoiceNewPage() {
         <Badge variant="secondary">PI draft</Badge>
       </PageHeader>
       <DesktopPurchaseInvoiceForm receipts={receipts} />
+    </div>
+  );
+}
+
+async function DesktopSupplierPaymentNewPage() {
+  const organization = await requireDesktopOrg();
+  const invoices = await getDesktopSupplierPaymentDraftData(organization.id);
+  return (
+    <div className="space-y-6">
+      <PageHeader title="سند دفع مورد جديد" description="سند دفع مرتبط بفاتورة شراء مؤكدة وغير مدفوعة. الحفظ مسودة، والتأكيد يحدث حالة الدفع فقط.">
+        <Badge variant="secondary">SP draft</Badge>
+      </PageHeader>
+      <DesktopSupplierPaymentForm invoices={invoices} />
     </div>
   );
 }
@@ -205,6 +222,47 @@ async function DesktopPurchaseInvoicesPage() {
               </TableRow>
             ))}
             {!invoices.length && <TableRow><TableCell colSpan={8} className="py-8 text-center text-muted-foreground">لا توجد فواتير شراء بعد</TableCell></TableRow>}
+          </TableBody>
+        </Table>
+      </Card>
+    </div>
+  );
+}
+
+async function DesktopSupplierPaymentsPage() {
+  const organization = await requireDesktopOrg();
+  const payments = await listDesktopSupplierPayments(organization.id);
+  return (
+    <div className="space-y-6">
+      <PageHeader title="سندات الصرف" description="سندات دفع الموردين المحلية المرتبطة بفواتير الشراء">
+        <Button asChild><Link href="/desktop/erp/purchases/payments/new">سند دفع جديد</Link></Button>
+      </PageHeader>
+      <Card className="overflow-hidden p-0">
+        <Table>
+          <TableHeader>
+            <TableRow>
+              <TableHead className="text-start">الرقم</TableHead>
+              <TableHead className="text-start">الفاتورة</TableHead>
+              <TableHead className="text-start">المورد</TableHead>
+              <TableHead className="text-start">التاريخ</TableHead>
+              <TableHead className="text-start">الحالة</TableHead>
+              <TableHead className="text-start">الطريقة</TableHead>
+              <TableHead className="text-start">المبلغ</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {payments.map((payment) => (
+              <TableRow key={payment.number}>
+                <TableCell><Link className="font-semibold text-primary" href={`/desktop/erp/purchases/payments/${payment.number}`}>{payment.number}</Link></TableCell>
+                <TableCell>{payment.invoiceNumber}</TableCell>
+                <TableCell>{payment.supplierName}</TableCell>
+                <TableCell>{payment.paymentDate}</TableCell>
+                <TableCell><Badge variant={payment.status === "DRAFT" ? "secondary" : "default"}>{payment.status}</Badge></TableCell>
+                <TableCell>{payment.method}</TableCell>
+                <TableCell>{money(payment.amount)}</TableCell>
+              </TableRow>
+            ))}
+            {!payments.length && <TableRow><TableCell colSpan={7} className="py-8 text-center text-muted-foreground">لا توجد سندات دفع بعد</TableCell></TableRow>}
           </TableBody>
         </Table>
       </Card>
@@ -350,6 +408,32 @@ async function DesktopPurchaseInvoiceDetailPage({ number }: { number: string }) 
   );
 }
 
+async function DesktopSupplierPaymentDetailPage({ number }: { number: string }) {
+  const organization = await requireDesktopOrg();
+  const payment = await getDesktopSupplierPayment(organization.id, number);
+  if (!payment) return <DesktopSupplierPaymentsPage />;
+  return (
+    <div className="space-y-6">
+      <PageHeader title={`سند دفع ${payment.number}`} description={`${payment.supplierName} | فاتورة ${payment.invoiceNumber} | ${payment.paymentDate}`}>
+        <Badge variant={payment.status === "DRAFT" ? "secondary" : "default"}>{payment.status}</Badge>
+        {payment.status === "DRAFT" && <DesktopConfirmButton type="supplierPayment" number={payment.number} />}
+      </PageHeader>
+      <Card className="p-5">
+        <div className="grid gap-4 lg:grid-cols-4">
+          <div><p className="text-sm text-muted-foreground">طريقة الدفع</p><p className="font-semibold">{payment.method}</p></div>
+          <div><p className="text-sm text-muted-foreground">المرجع</p><p className="font-semibold">{payment.reference ?? "-"}</p></div>
+          <div><p className="text-sm text-muted-foreground">إجمالي الفاتورة</p><p className="font-semibold">{displayMoney(payment.invoiceTotal)}</p></div>
+          <div><p className="text-sm text-muted-foreground">مدفوع سابقًا</p><p className="font-semibold">{displayMoney(payment.previouslyPaid)}</p></div>
+        </div>
+      </Card>
+      <Card className="ms-auto max-w-md p-5 text-sm">
+        <div className="flex justify-between"><span>المتبقي قبل السند</span><strong>{displayMoney(payment.invoiceTotal - payment.previouslyPaid)}</strong></div>
+        <div className="mt-3 flex justify-between border-t pt-3 text-base text-primary"><span>مبلغ السند</span><strong>{displayMoney(payment.amount)}</strong></div>
+      </Card>
+    </div>
+  );
+}
+
 async function DesktopPurchaseOrderDetailPage({ number }: { number: string }) {
   const organization = await requireDesktopOrg();
   const order = await getDesktopPurchaseOrder(organization.id, number);
@@ -440,10 +524,12 @@ export default async function DesktopModulePage({ params }: { params: Promise<{ 
   if (originalPath === "/erp/purchases/orders/new") return <DesktopPurchaseOrderNewPage />;
   if (originalPath === "/erp/purchases/receipts/new") return <DesktopPurchaseReceiptNewPage />;
   if (originalPath === "/erp/purchases/invoices/new") return <DesktopPurchaseInvoiceNewPage />;
+  if (originalPath === "/erp/purchases/payments/new") return <DesktopSupplierPaymentNewPage />;
   if (originalPath === "/erp/sales/orders/new") return <DesktopSalesOrderNewPage />;
   if (originalPath === "/erp/purchases/orders") return <DesktopPurchaseOrdersPage />;
   if (originalPath === "/erp/purchases/receipts") return <DesktopPurchaseReceiptsPage />;
   if (originalPath === "/erp/purchases/invoices") return <DesktopPurchaseInvoicesPage />;
+  if (originalPath === "/erp/purchases/payments") return <DesktopSupplierPaymentsPage />;
   if (originalPath === "/erp/sales/orders") return <DesktopSalesOrdersPage />;
   if (path.length === 4 && path[0] === "erp" && path[1] === "purchases" && path[2] === "orders") {
     return <DesktopPurchaseOrderDetailPage number={path[3]} />;
@@ -453,6 +539,9 @@ export default async function DesktopModulePage({ params }: { params: Promise<{ 
   }
   if (path.length === 4 && path[0] === "erp" && path[1] === "purchases" && path[2] === "invoices") {
     return <DesktopPurchaseInvoiceDetailPage number={path[3]} />;
+  }
+  if (path.length === 4 && path[0] === "erp" && path[1] === "purchases" && path[2] === "payments") {
+    return <DesktopSupplierPaymentDetailPage number={path[3]} />;
   }
   if (path.length === 4 && path[0] === "erp" && path[1] === "sales" && path[2] === "orders") {
     return <DesktopSalesOrderDetailPage number={path[3]} />;

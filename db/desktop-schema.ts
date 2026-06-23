@@ -473,6 +473,42 @@ export const desktopPurchaseInvoiceLines = sqliteTable(
   ],
 );
 
+export const desktopSupplierPayments = sqliteTable(
+  "desktop_supplier_payments",
+  {
+    id: id(),
+    organizationId: text("organization_id")
+      .notNull()
+      .references(() => organizations.id, { onDelete: "cascade" }),
+    number: text("number").notNull(),
+    purchaseInvoiceId: text("purchase_invoice_id")
+      .notNull()
+      .references(() => desktopPurchaseInvoices.id, { onDelete: "restrict" }),
+    supplierId: text("supplier_id")
+      .notNull()
+      .references(() => businessPartners.id, { onDelete: "restrict" }),
+    paymentDate: text("payment_date").notNull(),
+    status: text("status").notNull().default("DRAFT"),
+    method: text("method").notNull().default("CASH"),
+    reference: text("reference"),
+    notes: text("notes"),
+    invoiceTotal: scaled("invoice_total").notNull().default(0),
+    previouslyPaid: scaled("previously_paid").notNull().default(0),
+    amount: scaled("amount").notNull(),
+    createdBy: text("created_by").references(() => users.id, { onDelete: "set null" }),
+    confirmedAt: timestamp("confirmed_at"),
+    createdAt: now(),
+    updatedAt: updatedAt(),
+  },
+  (table) => [
+    uniqueIndex("desktop_supplier_payments_org_number_idx").on(table.organizationId, table.number),
+    index("desktop_supplier_payments_invoice_idx").on(table.purchaseInvoiceId),
+    check("desktop_supplier_payments_status_check", sql`${table.status} IN ('DRAFT', 'CONFIRMED', 'CANCELLED')`),
+    check("desktop_supplier_payments_method_check", sql`${table.method} IN ('CASH', 'BANK', 'CARD', 'WALLET', 'OTHER')`),
+    check("desktop_supplier_payments_amount_check", sql`${table.amount} > 0`),
+  ],
+);
+
 export const desktopSalesOrders = sqliteTable(
   "desktop_sales_orders",
   {
