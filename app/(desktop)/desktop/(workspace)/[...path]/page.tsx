@@ -6,6 +6,7 @@ import { DesktopConfirmButton } from "@/components/desktop/erp/desktop-confirm-b
 import { DesktopOrderForm } from "@/components/desktop/erp/desktop-order-form";
 import { DesktopPurchaseInvoiceForm } from "@/components/desktop/erp/desktop-purchase-invoice-form";
 import { DesktopPurchaseReceiptForm } from "@/components/desktop/erp/desktop-purchase-receipt-form";
+import { DesktopPurchaseReturnForm } from "@/components/desktop/erp/desktop-purchase-return-form";
 import { DesktopSalesDeliveryForm } from "@/components/desktop/erp/desktop-sales-delivery-form";
 import { DesktopSalesInvoiceForm } from "@/components/desktop/erp/desktop-sales-invoice-form";
 import { DesktopSalesReturnForm } from "@/components/desktop/erp/desktop-sales-return-form";
@@ -26,6 +27,8 @@ import {
   getDesktopPurchaseOrder,
   getDesktopPurchaseReceipt,
   getDesktopPurchaseReceiptDraftData,
+  getDesktopPurchaseReturn,
+  getDesktopPurchaseReturnDraftData,
   getDesktopSalesOrder,
   getDesktopSalesDelivery,
   getDesktopSalesDeliveryDraftData,
@@ -38,6 +41,7 @@ import {
   listDesktopPurchaseInvoices,
   listDesktopPurchaseOrders,
   listDesktopPurchaseReceipts,
+  listDesktopPurchaseReturns,
   listDesktopCustomerReceipts,
   listDesktopSalesOrders,
   listDesktopSalesDeliveries,
@@ -120,6 +124,19 @@ async function DesktopSupplierPaymentNewPage() {
         <Badge variant="secondary">SP draft</Badge>
       </PageHeader>
       <DesktopSupplierPaymentForm invoices={invoices} />
+    </div>
+  );
+}
+
+async function DesktopPurchaseReturnNewPage() {
+  const organization = await requireDesktopOrg();
+  const invoices = await getDesktopPurchaseReturnDraftData(organization.id);
+  return (
+    <div className="space-y-6">
+      <PageHeader title="مرتجع مشتريات جديد" description="مرتجع مرتبط بفاتورة شراء مؤكدة. الحفظ مسودة، والتأكيد يخصم المخزون من نفس مستودع الاستلام.">
+        <Badge variant="secondary">PRTN draft</Badge>
+      </PageHeader>
+      <DesktopPurchaseReturnForm invoices={invoices} />
     </div>
   );
 }
@@ -331,6 +348,49 @@ async function DesktopSupplierPaymentsPage() {
               </TableRow>
             ))}
             {!payments.length && <TableRow><TableCell colSpan={7} className="py-8 text-center text-muted-foreground">لا توجد سندات دفع بعد</TableCell></TableRow>}
+          </TableBody>
+        </Table>
+      </Card>
+    </div>
+  );
+}
+
+async function DesktopPurchaseReturnsPage() {
+  const organization = await requireDesktopOrg();
+  const returns = await listDesktopPurchaseReturns(organization.id);
+  return (
+    <div className="space-y-6">
+      <PageHeader title="مرتجعات المشتريات" description="مرتجعات مشتريات محلية مرتبطة بفواتير الشراء وحركات المخزون">
+        <Button asChild><Link href="/desktop/erp/purchases/returns/new">مرتجع مشتريات جديد</Link></Button>
+      </PageHeader>
+      <Card className="overflow-hidden p-0">
+        <Table>
+          <TableHeader>
+            <TableRow>
+              <TableHead className="text-start">الرقم</TableHead>
+              <TableHead className="text-start">الفاتورة</TableHead>
+              <TableHead className="text-start">الاستلام</TableHead>
+              <TableHead className="text-start">المورد</TableHead>
+              <TableHead className="text-start">التاريخ</TableHead>
+              <TableHead className="text-start">الحالة</TableHead>
+              <TableHead className="text-start">الإجمالي</TableHead>
+              <TableHead className="text-start">قيمة المخزون</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {returns.map((purchaseReturn) => (
+              <TableRow key={purchaseReturn.number}>
+                <TableCell><Link className="font-semibold text-primary" href={`/desktop/erp/purchases/returns/${purchaseReturn.number}`}>{purchaseReturn.number}</Link></TableCell>
+                <TableCell>{purchaseReturn.invoiceNumber}</TableCell>
+                <TableCell>{purchaseReturn.receiptNumber}</TableCell>
+                <TableCell>{purchaseReturn.supplierName}</TableCell>
+                <TableCell>{purchaseReturn.returnDate}</TableCell>
+                <TableCell><Badge variant={purchaseReturn.status === "DRAFT" ? "secondary" : "default"}>{purchaseReturn.status}</Badge></TableCell>
+                <TableCell>{money(purchaseReturn.grandTotal)}</TableCell>
+                <TableCell>{money(purchaseReturn.stockValue)}</TableCell>
+              </TableRow>
+            ))}
+            {!returns.length && <TableRow><TableCell colSpan={8} className="py-8 text-center text-muted-foreground">لا توجد مرتجعات مشتريات بعد</TableCell></TableRow>}
           </TableBody>
         </Table>
       </Card>
@@ -670,6 +730,58 @@ async function DesktopSupplierPaymentDetailPage({ number }: { number: string }) 
   );
 }
 
+async function DesktopPurchaseReturnDetailPage({ number }: { number: string }) {
+  const organization = await requireDesktopOrg();
+  const purchaseReturn = await getDesktopPurchaseReturn(organization.id, number);
+  if (!purchaseReturn) return <DesktopPurchaseReturnsPage />;
+  return (
+    <div className="space-y-6">
+      <PageHeader title={`مرتجع مشتريات ${purchaseReturn.number}`} description={`${purchaseReturn.supplierName} | فاتورة ${purchaseReturn.invoiceNumber} | استلام ${purchaseReturn.receiptNumber} | ${purchaseReturn.returnDate}`}>
+        <Badge variant={purchaseReturn.status === "DRAFT" ? "secondary" : "default"}>{purchaseReturn.status}</Badge>
+        {purchaseReturn.status === "DRAFT" && <DesktopConfirmButton type="purchaseReturn" number={purchaseReturn.number} />}
+      </PageHeader>
+      <Card className="overflow-hidden p-0">
+        <Table>
+          <TableHeader>
+            <TableRow>
+              <TableHead className="text-start">الصنف</TableHead>
+              <TableHead className="text-start">الكود</TableHead>
+              <TableHead className="text-start">المستودع</TableHead>
+              <TableHead className="text-start">المفوتر</TableHead>
+              <TableHead className="text-start">مرتجع سابق</TableHead>
+              <TableHead className="text-start">كمية المرتجع</TableHead>
+              <TableHead className="text-start">المتاح وقت الحفظ</TableHead>
+              <TableHead className="text-start">السعر</TableHead>
+              <TableHead className="text-start">الإجمالي</TableHead>
+              <TableHead className="text-start">قيمة المخزون</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {purchaseReturn.lines.map((line, index) => (
+              <TableRow key={`${line.itemCode}-${index}`}>
+                <TableCell>{line.itemName}</TableCell>
+                <TableCell className="font-mono text-xs">{line.itemCode}</TableCell>
+                <TableCell>{line.warehouseName}</TableCell>
+                <TableCell>{line.invoicedQuantity}</TableCell>
+                <TableCell>{line.previouslyReturnedQuantity}</TableCell>
+                <TableCell>{line.returnQuantity}</TableCell>
+                <TableCell>{line.availableQuantity}</TableCell>
+                <TableCell>{displayMoney(line.unitPrice)}</TableCell>
+                <TableCell className="font-semibold">{displayMoney(line.lineTotal)}</TableCell>
+                <TableCell>{displayMoney(line.stockValue)}</TableCell>
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
+      </Card>
+      <Card className="ms-auto max-w-md p-5 text-sm">
+        <div className="flex justify-between"><span>إجمالي المرتجع</span><strong>{displayMoney(purchaseReturn.grandTotal)}</strong></div>
+        <div className="mt-3 flex justify-between border-t pt-3 text-base text-primary"><span>قيمة المخزون الخارج</span><strong>{displayMoney(purchaseReturn.stockValue)}</strong></div>
+      </Card>
+    </div>
+  );
+}
+
 async function DesktopPurchaseOrderDetailPage({ number }: { number: string }) {
   const organization = await requireDesktopOrg();
   const order = await getDesktopPurchaseOrder(organization.id, number);
@@ -934,6 +1046,7 @@ export default async function DesktopModulePage({ params }: { params: Promise<{ 
   if (originalPath === "/erp/purchases/receipts/new") return <DesktopPurchaseReceiptNewPage />;
   if (originalPath === "/erp/purchases/invoices/new") return <DesktopPurchaseInvoiceNewPage />;
   if (originalPath === "/erp/purchases/payments/new") return <DesktopSupplierPaymentNewPage />;
+  if (originalPath === "/erp/purchases/returns/new") return <DesktopPurchaseReturnNewPage />;
   if (originalPath === "/erp/sales/orders/new") return <DesktopSalesOrderNewPage />;
   if (originalPath === "/erp/sales/deliveries/new") return <DesktopSalesDeliveryNewPage />;
   if (originalPath === "/erp/sales/invoices/new") return <DesktopSalesInvoiceNewPage />;
@@ -943,6 +1056,7 @@ export default async function DesktopModulePage({ params }: { params: Promise<{ 
   if (originalPath === "/erp/purchases/receipts") return <DesktopPurchaseReceiptsPage />;
   if (originalPath === "/erp/purchases/invoices") return <DesktopPurchaseInvoicesPage />;
   if (originalPath === "/erp/purchases/payments") return <DesktopSupplierPaymentsPage />;
+  if (originalPath === "/erp/purchases/returns") return <DesktopPurchaseReturnsPage />;
   if (originalPath === "/erp/sales/orders") return <DesktopSalesOrdersPage />;
   if (originalPath === "/erp/sales/deliveries") return <DesktopSalesDeliveriesPage />;
   if (originalPath === "/erp/sales/invoices") return <DesktopSalesInvoicesPage />;
@@ -959,6 +1073,9 @@ export default async function DesktopModulePage({ params }: { params: Promise<{ 
   }
   if (path.length === 4 && path[0] === "erp" && path[1] === "purchases" && path[2] === "payments") {
     return <DesktopSupplierPaymentDetailPage number={path[3]} />;
+  }
+  if (path.length === 4 && path[0] === "erp" && path[1] === "purchases" && path[2] === "returns") {
+    return <DesktopPurchaseReturnDetailPage number={path[3]} />;
   }
   if (path.length === 4 && path[0] === "erp" && path[1] === "sales" && path[2] === "orders") {
     return <DesktopSalesOrderDetailPage number={path[3]} />;

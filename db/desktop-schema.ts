@@ -509,6 +509,87 @@ export const desktopSupplierPayments = sqliteTable(
   ],
 );
 
+export const desktopPurchaseReturns = sqliteTable(
+  "desktop_purchase_returns",
+  {
+    id: id(),
+    organizationId: text("organization_id")
+      .notNull()
+      .references(() => organizations.id, { onDelete: "cascade" }),
+    number: text("number").notNull(),
+    purchaseInvoiceId: text("purchase_invoice_id")
+      .notNull()
+      .references(() => desktopPurchaseInvoices.id, { onDelete: "restrict" }),
+    purchaseReceiptId: text("purchase_receipt_id")
+      .notNull()
+      .references(() => desktopPurchaseReceipts.id, { onDelete: "restrict" }),
+    supplierId: text("supplier_id")
+      .notNull()
+      .references(() => businessPartners.id, { onDelete: "restrict" }),
+    returnDate: text("return_date").notNull(),
+    status: text("status").notNull().default("DRAFT"),
+    reason: text("reason"),
+    notes: text("notes"),
+    subtotal: scaled("subtotal").notNull().default(0),
+    discountTotal: scaled("discount_total").notNull().default(0),
+    taxTotal: scaled("tax_total").notNull().default(0),
+    grandTotal: scaled("grand_total").notNull().default(0),
+    stockValue: scaled("stock_value").notNull().default(0),
+    createdBy: text("created_by").references(() => users.id, { onDelete: "set null" }),
+    confirmedAt: timestamp("confirmed_at"),
+    createdAt: now(),
+    updatedAt: updatedAt(),
+  },
+  (table) => [
+    uniqueIndex("desktop_purchase_returns_org_number_idx").on(table.organizationId, table.number),
+    index("desktop_purchase_returns_invoice_idx").on(table.purchaseInvoiceId),
+    check("desktop_purchase_returns_status_check", sql`${table.status} IN ('DRAFT', 'CONFIRMED', 'CANCELLED')`),
+  ],
+);
+
+export const desktopPurchaseReturnLines = sqliteTable(
+  "desktop_purchase_return_lines",
+  {
+    id: id(),
+    purchaseReturnId: text("purchase_return_id")
+      .notNull()
+      .references(() => desktopPurchaseReturns.id, { onDelete: "cascade" }),
+    purchaseInvoiceLineId: text("purchase_invoice_line_id")
+      .notNull()
+      .references(() => desktopPurchaseInvoiceLines.id, { onDelete: "restrict" }),
+    purchaseReceiptLineId: text("purchase_receipt_line_id")
+      .notNull()
+      .references(() => desktopPurchaseReceiptLines.id, { onDelete: "restrict" }),
+    organizationId: text("organization_id")
+      .notNull()
+      .references(() => organizations.id, { onDelete: "cascade" }),
+    itemId: text("item_id")
+      .notNull()
+      .references(() => items.id, { onDelete: "restrict" }),
+    warehouseId: text("warehouse_id")
+      .notNull()
+      .references(() => warehouses.id, { onDelete: "restrict" }),
+    itemCode: text("item_code").notNull(),
+    externalCodes: text("external_codes", { mode: "json" }).$type<string[]>().notNull().default(sql`'[]'`),
+    invoicedQuantity: scaled("invoiced_quantity").notNull(),
+    previouslyReturnedQuantity: scaled("previously_returned_quantity").notNull().default(0),
+    returnQuantity: scaled("return_quantity").notNull(),
+    availableQuantity: scaled("available_quantity").notNull().default(0),
+    unitPrice: scaled("unit_price").notNull().default(0),
+    discountAmount: scaled("discount_amount").notNull().default(0),
+    taxAmount: scaled("tax_amount").notNull().default(0),
+    lineTotal: scaled("line_total").notNull().default(0),
+    unitCost: scaled("unit_cost").notNull().default(0),
+    stockValue: scaled("stock_value").notNull().default(0),
+    createdAt: now(),
+  },
+  (table) => [
+    index("desktop_purchase_return_lines_return_idx").on(table.purchaseReturnId),
+    index("desktop_purchase_return_lines_invoice_line_idx").on(table.purchaseInvoiceLineId),
+    check("desktop_purchase_return_lines_qty_check", sql`${table.returnQuantity} > 0`),
+  ],
+);
+
 export const desktopSalesOrders = sqliteTable(
   "desktop_sales_orders",
   {

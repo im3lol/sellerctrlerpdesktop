@@ -112,6 +112,21 @@ const supplierPaymentSchema = z.object({
   amount: positiveDecimal,
 });
 
+const purchaseReturnLineSchema = z.object({
+  purchaseInvoiceLineId: z.string().uuid(),
+  returnQuantity: positiveDecimal,
+  discountAmount: decimal.min(0).default(0),
+  taxAmount: decimal.min(0).default(0),
+});
+
+const purchaseReturnSchema = z.object({
+  purchaseInvoiceId: z.string().uuid(),
+  returnDate: z.string().min(8),
+  reason: z.string().optional(),
+  notes: z.string().optional(),
+  lines: z.array(purchaseReturnLineSchema).min(1),
+});
+
 const customerReceiptSchema = z.object({
   salesInvoiceId: z.string().uuid(),
   receiptDate: z.string().min(8),
@@ -760,6 +775,19 @@ function confirmedPaidAmount(purchaseInvoiceId: string, organizationId: string) 
   return Number(row?.amount ?? 0);
 }
 
+function nonCancelledPurchaseReturnQuantity(purchaseInvoiceLineId: string, organizationId: string) {
+  const { sqlite } = getDesktopDrizzle();
+  const row = sqlite
+    .prepare(`
+      SELECT COALESCE(SUM(prl.return_quantity), 0) AS quantity
+      FROM desktop_purchase_return_lines prl
+      INNER JOIN desktop_purchase_returns pr ON pr.id = prl.purchase_return_id
+      WHERE prl.purchase_invoice_line_id = ? AND pr.organization_id = ? AND pr.status != 'CANCELLED'
+    `)
+    .get(purchaseInvoiceLineId, organizationId) as DbRow | undefined;
+  return Number(row?.quantity ?? 0);
+}
+
 function confirmedReceivedAmount(salesInvoiceId: string, organizationId: string) {
   const { sqlite } = getDesktopDrizzle();
   const row = sqlite
@@ -855,6 +883,153 @@ export async function createDesktopSupplierPaymentAction(input: unknown): Promis
   });
   revalidatePath("/desktop/erp/purchases/payments");
   redirect(`/desktop/erp/purchases/payments/${number}`);
+}
+
+export async function createDesktopPurchaseReturnAction(input: unknown): Promise<DesktopDocumentActionState> {
+  const parsed = purchaseReturnSchema.safeParse(input);
+  if (!parsed.success) return { ok: false, error: parsed.error.issues[0]?.message ?? "Invalid purchase return" };
+  const { user, organization } = await requireDesktopContext();
+  const { sqlite, db } = getDesktopDrizzle();
+  const returnId = randomUUID();
+  let number = "";
+
+  try {
+    sqlite.exec("BEGIN IMMEDIATE");
+    number = nextDocumentNumber("PRTN", organization.id);
+    const invoice = sqlite
+      .prepare("SELECT id, purchase_receipt_id, supplier_id, status FROM desktop_purchase_invoices WHERE id = ? AND organization_id = ?")
+      .get(parsed.data.purchaseInvoiceId, organization.id) as DbRow | undefined;
+    if (!invoice) throw new Error("PURCHASE_INVOICE_NOT_FOUND");
+    if (invoice.status !== "CONFIRMED") throw new Error("PURCHASE_INVOICE_MUST_BE_CONFIRMED");
+
+    let subtotal = 0;
+    let discountTotal = 0;
+    let taxTotal = 0;
+    let stockValue = 0;
+    const lineRows = parsed.data.lines.map((line) => {
+      const invoiceLine = sqlite
+        .prepare(`
+          SELECT pil.id, pil.purchase_receipt_line_id, pil.item_id, prl.warehouse_id, pil.item_code,
+            pil.external_codes, pil.quantity, pil.unit_price, prl.unit_cost
+          FROM desktop_purchase_invoice_lines pil
+          INNER JOIN desktop_purchase_receipt_lines prl ON prl.id = pil.purchase_receipt_line_id
+          WHERE pil.id = ? AND pil.purchase_invoice_id = ? AND pil.organization_id = ?
+        `)
+        .get(line.purchaseInvoiceLineId, parsed.data.purchaseInvoiceId, organization.id) as DbRow | undefined;
+      if (!invoiceLine) throw new Error("PURCHASE_INVOICE_LINE_NOT_FOUND");
+      const returnQuantity = toScaledInteger(line.returnQuantity);
+      const previouslyReturnedQuantity = nonCancelledPurchaseReturnQuantity(line.purchaseInvoiceLineId, organization.id);
+      const invoicedQuantity = Number(invoiceLine.quantity ?? 0);
+      if (returnQuantity > invoicedQuantity - previouslyReturnedQuantity) throw new Error("RETURN_EXCEEDS_INVOICED_QUANTITY");
+      const stock = availableQuantity(String(invoiceLine.item_id), String(invoiceLine.warehouse_id));
+      if (returnQuantity > stock.quantity) throw new Error("INSUFFICIENT_STOCK");
+      const unitPrice = Number(invoiceLine.unit_price ?? 0);
+      const unitCost = Number(invoiceLine.unit_cost ?? unitPrice);
+      const discountAmount = toScaledInteger(line.discountAmount);
+      const taxAmount = toScaledInteger(line.taxAmount);
+      const gross = scaledLineValue(returnQuantity, unitPrice);
+      const lineTotal = gross - discountAmount + taxAmount;
+      const lineStockValue = scaledLineValue(returnQuantity, unitCost);
+      subtotal += gross;
+      discountTotal += discountAmount;
+      taxTotal += taxAmount;
+      stockValue += lineStockValue;
+      return {
+        id: randomUUID(),
+        purchaseInvoiceLineId: line.purchaseInvoiceLineId,
+        purchaseReceiptLineId: String(invoiceLine.purchase_receipt_line_id),
+        itemId: String(invoiceLine.item_id),
+        warehouseId: String(invoiceLine.warehouse_id),
+        itemCode: String(invoiceLine.item_code),
+        externalCodes: String(invoiceLine.external_codes ?? "[]"),
+        invoicedQuantity,
+        previouslyReturnedQuantity,
+        returnQuantity,
+        availableQuantity: stock.quantity,
+        unitPrice,
+        discountAmount,
+        taxAmount,
+        lineTotal,
+        unitCost,
+        stockValue: lineStockValue,
+      };
+    });
+    const grandTotal = subtotal - discountTotal + taxTotal;
+    sqlite
+      .prepare(`
+        INSERT INTO desktop_purchase_returns(
+          id, organization_id, number, purchase_invoice_id, purchase_receipt_id, supplier_id,
+          return_date, status, reason, notes, subtotal, discount_total, tax_total,
+          grand_total, stock_value, created_by
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, 'DRAFT', ?, ?, ?, ?, ?, ?, ?, ?)
+      `)
+      .run(
+        returnId,
+        organization.id,
+        number,
+        parsed.data.purchaseInvoiceId,
+        String(invoice.purchase_receipt_id),
+        String(invoice.supplier_id),
+        parsed.data.returnDate,
+        parsed.data.reason?.trim() || null,
+        parsed.data.notes ?? null,
+        subtotal,
+        discountTotal,
+        taxTotal,
+        grandTotal,
+        stockValue,
+        user.id,
+      );
+    const insertLine = sqlite.prepare(`
+      INSERT INTO desktop_purchase_return_lines(
+        id, purchase_return_id, purchase_invoice_line_id, purchase_receipt_line_id, organization_id,
+        item_id, warehouse_id, item_code, external_codes, invoiced_quantity,
+        previously_returned_quantity, return_quantity, available_quantity, unit_price,
+        discount_amount, tax_amount, line_total, unit_cost, stock_value
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+    for (const line of lineRows) {
+      insertLine.run(
+        line.id,
+        returnId,
+        line.purchaseInvoiceLineId,
+        line.purchaseReceiptLineId,
+        organization.id,
+        line.itemId,
+        line.warehouseId,
+        line.itemCode,
+        line.externalCodes,
+        line.invoicedQuantity,
+        line.previouslyReturnedQuantity,
+        line.returnQuantity,
+        line.availableQuantity,
+        line.unitPrice,
+        line.discountAmount,
+        line.taxAmount,
+        line.lineTotal,
+        line.unitCost,
+        line.stockValue,
+      );
+    }
+    sqlite.exec("COMMIT");
+  } catch (error) {
+    sqlite.exec("ROLLBACK");
+    return { ok: false, error: error instanceof Error ? error.message : "Could not save purchase return" };
+  }
+
+  await db.insert(auditLogs).values({
+    id: randomUUID(),
+    organizationId: organization.id,
+    userId: user.id,
+    action: "CREATE",
+    entityType: "DESKTOP_PURCHASE_RETURN",
+    entityId: returnId,
+    entityNumber: number,
+    summary: "تم حفظ مرتجع مشتريات محلي كمسودة",
+    metadata: { status: "DRAFT", sourceInvoiceId: parsed.data.purchaseInvoiceId },
+  });
+  revalidatePath("/desktop/erp/purchases/returns");
+  redirect(`/desktop/erp/purchases/returns/${number}`);
 }
 
 export async function createDesktopSalesDeliveryAction(input: unknown): Promise<DesktopDocumentActionState> {
@@ -1424,6 +1599,61 @@ function confirmSupplierPayment(number: string, organizationId: string): Desktop
   }
 }
 
+function confirmPurchaseReturn(number: string, organizationId: string, userId: string): DesktopConfirmInternalState {
+  const { sqlite } = getDesktopDrizzle();
+  const purchaseReturn = sqlite
+    .prepare("SELECT id, status FROM desktop_purchase_returns WHERE organization_id = ? AND number = ?")
+    .get(organizationId, number) as DbRow | undefined;
+  if (!purchaseReturn) return { ok: false, error: "Document not found" };
+  if (purchaseReturn.status !== "DRAFT") return { ok: false, error: "Only draft documents can be confirmed" };
+  const lines = sqlite
+    .prepare("SELECT id, item_id, warehouse_id, return_quantity, unit_cost, stock_value FROM desktop_purchase_return_lines WHERE purchase_return_id = ?")
+    .all(String(purchaseReturn.id)) as DbRow[];
+
+  sqlite.exec("BEGIN IMMEDIATE");
+  try {
+    for (const line of lines) {
+      const current = sqlite
+        .prepare("SELECT id, quantity, avg_cost FROM item_balances WHERE item_id = ? AND warehouse_id = ?")
+        .get(String(line.item_id), String(line.warehouse_id)) as DbRow | undefined;
+      const currentQuantity = Number(current?.quantity ?? 0);
+      const returnQuantity = Number(line.return_quantity ?? 0);
+      if (!current || currentQuantity < returnQuantity) throw new Error("INSUFFICIENT_STOCK");
+      sqlite
+        .prepare("UPDATE item_balances SET quantity = ?, updated_at = ? WHERE id = ?")
+        .run(currentQuantity - returnQuantity, Date.now(), String(current.id));
+      sqlite
+        .prepare(`
+          INSERT INTO desktop_stock_movements(
+            id, organization_id, item_id, warehouse_id, direction, quantity, unit_cost,
+            value_change, source_type, source_id, source_number, source_line_id, created_by
+          ) VALUES (?, ?, ?, ?, 'OUT', ?, ?, ?, 'PURCHASE_RETURN', ?, ?, ?, ?)
+        `)
+        .run(
+          randomUUID(),
+          organizationId,
+          String(line.item_id),
+          String(line.warehouse_id),
+          returnQuantity,
+          Number(line.unit_cost ?? 0),
+          -Math.abs(Number(line.stock_value ?? 0)),
+          String(purchaseReturn.id),
+          number,
+          String(line.id),
+          userId,
+        );
+    }
+    sqlite
+      .prepare("UPDATE desktop_purchase_returns SET status = 'CONFIRMED', confirmed_at = ?, updated_at = ? WHERE id = ?")
+      .run(Date.now(), Date.now(), String(purchaseReturn.id));
+    sqlite.exec("COMMIT");
+    return { ok: true, entityId: String(purchaseReturn.id) };
+  } catch (error) {
+    sqlite.exec("ROLLBACK");
+    return { ok: false, error: error instanceof Error ? error.message : "Could not confirm purchase return" };
+  }
+}
+
 function confirmCustomerReceipt(number: string, organizationId: string): DesktopConfirmInternalState {
   const { sqlite } = getDesktopDrizzle();
   const receipt = sqlite
@@ -1537,8 +1767,8 @@ function confirmPurchaseReceipt(number: string, organizationId: string, userId: 
   }
 }
 
-export async function confirmDesktopDocumentAction(input: { type: "purchase" | "sales" | "purchaseReceipt" | "purchaseInvoice" | "supplierPayment" | "salesDelivery" | "salesInvoice" | "customerReceipt" | "salesReturn"; number: string }): Promise<DesktopDocumentActionState> {
-  const parsed = z.object({ type: z.enum(["purchase", "sales", "purchaseReceipt", "purchaseInvoice", "supplierPayment", "salesDelivery", "salesInvoice", "customerReceipt", "salesReturn"]), number: z.string().min(3) }).safeParse(input);
+export async function confirmDesktopDocumentAction(input: { type: "purchase" | "sales" | "purchaseReceipt" | "purchaseInvoice" | "supplierPayment" | "purchaseReturn" | "salesDelivery" | "salesInvoice" | "customerReceipt" | "salesReturn"; number: string }): Promise<DesktopDocumentActionState> {
+  const parsed = z.object({ type: z.enum(["purchase", "sales", "purchaseReceipt", "purchaseInvoice", "supplierPayment", "purchaseReturn", "salesDelivery", "salesInvoice", "customerReceipt", "salesReturn"]), number: z.string().min(3) }).safeParse(input);
   if (!parsed.success) return { ok: false, error: "Invalid document" };
   const { user, organization } = await requireDesktopContext();
   const { sqlite, db } = getDesktopDrizzle();
@@ -1576,6 +1806,25 @@ export async function confirmDesktopDocumentAction(input: { type: "purchase" | "
     });
     revalidatePath(`/desktop/erp/purchases/payments/${parsed.data.number}`);
     revalidatePath("/desktop/erp/purchases/invoices");
+    return { ok: true };
+  }
+  if (parsed.data.type === "purchaseReturn") {
+    const confirmed = confirmPurchaseReturn(parsed.data.number, organization.id, user.id);
+    if (!confirmed.ok) return confirmed;
+    await db.insert(auditLogs).values({
+      id: randomUUID(),
+      organizationId: organization.id,
+      userId: user.id,
+      action: "CONFIRM",
+      entityType: "DESKTOP_PURCHASE_RETURN",
+      entityId: confirmed.entityId,
+      entityNumber: parsed.data.number,
+      summary: "تم تأكيد مرتجع المشتريات وتحديث المخزون المحلي",
+      metadata: { status: "CONFIRMED", stockMovement: true },
+    });
+    revalidatePath(`/desktop/erp/purchases/returns/${parsed.data.number}`);
+    revalidatePath("/desktop/erp/inventory/stock");
+    revalidatePath("/desktop/erp/purchases/returns");
     return { ok: true };
   }
   if (parsed.data.type === "customerReceipt") {
