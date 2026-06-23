@@ -47,6 +47,8 @@ import {
   listDesktopSalesDeliveries,
   listDesktopSalesInvoices,
   listDesktopSalesReturns,
+  listDesktopStockBalances,
+  listDesktopStockMovements,
   listDesktopSupplierPayments,
 } from "@/lib/desktop/erp-data";
 import { getDesktopCurrentUser } from "@/lib/desktop/session";
@@ -54,6 +56,14 @@ import { fromScaledInteger } from "@/lib/desktop/scaled-number";
 
 const money = (value: number) => Number(fromScaledInteger(value)).toLocaleString("ar-EG-u-nu-latn", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const displayMoney = (value: number) => value.toLocaleString("ar-EG-u-nu-latn", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const displayQty = (value: number) => value.toLocaleString("ar-EG-u-nu-latn", { maximumFractionDigits: 3 });
+const displayDateTime = (value: number) => new Date(value).toLocaleString("ar-EG-u-nu-latn", { year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" });
+const STOCK_SOURCE_LABELS: Record<string, string> = {
+  PURCHASE_RECEIPT: "استلام شراء",
+  SALES_DELIVERY: "صرف بيع",
+  SALES_RETURN: "مرتجع مبيعات",
+  PURCHASE_RETURN: "مرتجع مشتريات",
+};
 
 async function requireDesktopOrg() {
   const user = await getDesktopCurrentUser();
@@ -603,6 +613,122 @@ async function DesktopSalesReturnsPage() {
   );
 }
 
+async function DesktopInventoryStockPage() {
+  const organization = await requireDesktopOrg();
+  const balances = await listDesktopStockBalances(organization.id);
+  const totals = balances.reduce(
+    (acc, row) => ({
+      quantity: acc.quantity + row.quantity,
+      value: acc.value + row.value,
+      low: acc.low + (row.status === "LOW" ? 1 : 0),
+      out: acc.out + (row.status === "OUT" ? 1 : 0),
+    }),
+    { quantity: 0, value: 0, low: 0, out: 0 },
+  );
+  return (
+    <div className="space-y-6">
+      <PageHeader title="أرصدة المخزون" description="الأرصدة المحلية الحالية لكل صنف ومستودع من قاعدة بيانات الديسكتوب">
+        <Badge variant="secondary">SQLite local</Badge>
+      </PageHeader>
+      <div className="grid gap-4 md:grid-cols-4">
+        <Card className="p-5"><p className="text-sm text-muted-foreground">إجمالي الكمية</p><p className="text-2xl font-bold">{displayQty(totals.quantity)}</p></Card>
+        <Card className="p-5"><p className="text-sm text-muted-foreground">قيمة المخزون</p><p className="text-2xl font-bold">{displayMoney(totals.value)}</p></Card>
+        <Card className="p-5"><p className="text-sm text-muted-foreground">مخزون منخفض</p><p className="text-2xl font-bold text-amber-600">{totals.low}</p></Card>
+        <Card className="p-5"><p className="text-sm text-muted-foreground">مخزون نافد</p><p className="text-2xl font-bold text-destructive">{totals.out}</p></Card>
+      </div>
+      <Card className="overflow-hidden p-0">
+        <Table>
+          <TableHeader>
+            <TableRow>
+              <TableHead className="text-start">الكود</TableHead>
+              <TableHead className="text-start">الصنف</TableHead>
+              <TableHead className="text-start">المستودع</TableHead>
+              <TableHead className="text-start">الكمية</TableHead>
+              <TableHead className="text-start">متوسط التكلفة</TableHead>
+              <TableHead className="text-start">القيمة</TableHead>
+              <TableHead className="text-start">الحد الأدنى</TableHead>
+              <TableHead className="text-start">الحالة</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {balances.map((row) => (
+              <TableRow key={`${row.itemCode}-${row.warehouseName}`}>
+                <TableCell className="font-mono text-xs">{row.itemCode}</TableCell>
+                <TableCell>{row.itemName}</TableCell>
+                <TableCell>{row.warehouseName}</TableCell>
+                <TableCell>{displayQty(row.quantity)}</TableCell>
+                <TableCell>{displayMoney(row.avgCost)}</TableCell>
+                <TableCell className="font-semibold">{displayMoney(row.value)}</TableCell>
+                <TableCell>{displayQty(row.minStock)}</TableCell>
+                <TableCell>
+                  {row.status === "OUT" ? <Badge variant="destructive">نافد</Badge> : row.status === "LOW" ? <Badge variant="secondary">منخفض</Badge> : <Badge>متوفر</Badge>}
+                </TableCell>
+              </TableRow>
+            ))}
+            {!balances.length && <TableRow><TableCell colSpan={8} className="py-8 text-center text-muted-foreground">لا توجد أرصدة مخزون بعد</TableCell></TableRow>}
+          </TableBody>
+        </Table>
+      </Card>
+    </div>
+  );
+}
+
+async function DesktopInventoryLedgerPage() {
+  const organization = await requireDesktopOrg();
+  const movements = await listDesktopStockMovements(organization.id);
+  const totals = movements.reduce(
+    (acc, row) => ({
+      inQty: acc.inQty + (row.direction === "IN" ? row.quantity : 0),
+      outQty: acc.outQty + (row.direction === "OUT" ? row.quantity : 0),
+      value: acc.value + row.valueChange,
+    }),
+    { inQty: 0, outQty: 0, value: 0 },
+  );
+  return (
+    <div className="space-y-6">
+      <PageHeader title="دفتر حركة المخزون" description="آخر 200 حركة مخزون محلية من الاستلام والصرف والمرتجعات">
+        <Badge variant="secondary">Stock ledger</Badge>
+      </PageHeader>
+      <div className="grid gap-4 md:grid-cols-3">
+        <Card className="p-5"><p className="text-sm text-muted-foreground">إجمالي الوارد</p><p className="text-2xl font-bold">{displayQty(totals.inQty)}</p></Card>
+        <Card className="p-5"><p className="text-sm text-muted-foreground">إجمالي المنصرف</p><p className="text-2xl font-bold">{displayQty(totals.outQty)}</p></Card>
+        <Card className="p-5"><p className="text-sm text-muted-foreground">صافي القيمة</p><p className="text-2xl font-bold">{displayMoney(totals.value)}</p></Card>
+      </div>
+      <Card className="overflow-hidden p-0">
+        <Table>
+          <TableHeader>
+            <TableRow>
+              <TableHead className="text-start">التاريخ</TableHead>
+              <TableHead className="text-start">الصنف</TableHead>
+              <TableHead className="text-start">المستودع</TableHead>
+              <TableHead className="text-start">الحركة</TableHead>
+              <TableHead className="text-start">الكمية</TableHead>
+              <TableHead className="text-start">التكلفة</TableHead>
+              <TableHead className="text-start">القيمة</TableHead>
+              <TableHead className="text-start">المصدر</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {movements.map((row, index) => (
+              <TableRow key={`${row.sourceType}-${row.sourceNumber}-${index}`}>
+                <TableCell className="whitespace-nowrap">{displayDateTime(row.createdAt)}</TableCell>
+                <TableCell><span className="font-mono text-xs text-muted-foreground">{row.itemCode}</span> {row.itemName}</TableCell>
+                <TableCell>{row.warehouseName}</TableCell>
+                <TableCell><Badge variant={row.direction === "OUT" ? "destructive" : "default"}>{row.direction === "OUT" ? "منصرف" : "وارد"}</Badge></TableCell>
+                <TableCell>{displayQty(row.quantity)}</TableCell>
+                <TableCell>{displayMoney(row.unitCost)}</TableCell>
+                <TableCell className={row.valueChange < 0 ? "text-destructive" : "text-primary"}>{displayMoney(row.valueChange)}</TableCell>
+                <TableCell>{STOCK_SOURCE_LABELS[row.sourceType] ?? row.sourceType} <span className="font-mono text-xs">{row.sourceNumber}</span></TableCell>
+              </TableRow>
+            ))}
+            {!movements.length && <TableRow><TableCell colSpan={8} className="py-8 text-center text-muted-foreground">لا توجد حركات مخزون بعد</TableCell></TableRow>}
+          </TableBody>
+        </Table>
+      </Card>
+    </div>
+  );
+}
+
 async function DesktopPurchaseReceiptDetailPage({ number }: { number: string }) {
   const organization = await requireDesktopOrg();
   const receipt = await getDesktopPurchaseReceipt(organization.id, number);
@@ -1057,6 +1183,8 @@ export default async function DesktopModulePage({ params }: { params: Promise<{ 
   if (originalPath === "/erp/purchases/invoices") return <DesktopPurchaseInvoicesPage />;
   if (originalPath === "/erp/purchases/payments") return <DesktopSupplierPaymentsPage />;
   if (originalPath === "/erp/purchases/returns") return <DesktopPurchaseReturnsPage />;
+  if (originalPath === "/erp/inventory/stock") return <DesktopInventoryStockPage />;
+  if (originalPath === "/erp/inventory/ledger") return <DesktopInventoryLedgerPage />;
   if (originalPath === "/erp/sales/orders") return <DesktopSalesOrdersPage />;
   if (originalPath === "/erp/sales/deliveries") return <DesktopSalesDeliveriesPage />;
   if (originalPath === "/erp/sales/invoices") return <DesktopSalesInvoicesPage />;

@@ -18,6 +18,7 @@ import {
   desktopSalesInvoices,
   desktopSalesReturnLines,
   desktopSalesReturns,
+  desktopStockMovements,
   desktopSupplierPayments,
   itemBalances,
   itemCodes,
@@ -199,6 +200,30 @@ export type DesktopSalesReturnDraftInvoice = {
     unitPrice: number;
     unitCost: number;
   }[];
+};
+
+export type DesktopStockBalanceRow = {
+  itemCode: string;
+  itemName: string;
+  warehouseName: string;
+  quantity: number;
+  avgCost: number;
+  value: number;
+  minStock: number;
+  status: "OK" | "LOW" | "OUT";
+};
+
+export type DesktopStockMovementRow = {
+  createdAt: number;
+  itemCode: string;
+  itemName: string;
+  warehouseName: string;
+  direction: string;
+  quantity: number;
+  unitCost: number;
+  valueChange: number;
+  sourceType: string;
+  sourceNumber: string;
 };
 
 export async function getDesktopActiveOrganization(userId: string) {
@@ -1393,6 +1418,74 @@ export async function getDesktopPurchaseInvoice(organizationId: string, number: 
       lineTotal: toNumber(line.lineTotal),
     })),
   };
+}
+
+export async function listDesktopStockBalances(organizationId: string) {
+  const rows = await getDesktopDrizzle().db
+    .select({
+      itemCode: items.code,
+      itemName: items.nameAr,
+      warehouseName: warehouses.nameAr,
+      quantity: itemBalances.quantity,
+      avgCost: itemBalances.avgCost,
+      minStock: items.minStock,
+    })
+    .from(itemBalances)
+    .innerJoin(items, eq(items.id, itemBalances.itemId))
+    .innerJoin(warehouses, eq(warehouses.id, itemBalances.warehouseId))
+    .where(eq(items.organizationId, organizationId))
+    .orderBy(sql`${items.code} ASC, ${warehouses.nameAr} ASC`);
+
+  return rows.map((row): DesktopStockBalanceRow => {
+    const quantity = toNumber(row.quantity);
+    const avgCost = toNumber(row.avgCost);
+    const minStock = toNumber(row.minStock);
+    return {
+      itemCode: row.itemCode,
+      itemName: row.itemName ?? row.itemCode,
+      warehouseName: row.warehouseName,
+      quantity,
+      avgCost,
+      value: quantity * avgCost,
+      minStock,
+      status: quantity <= 0 ? "OUT" : minStock > 0 && quantity <= minStock ? "LOW" : "OK",
+    };
+  });
+}
+
+export async function listDesktopStockMovements(organizationId: string) {
+  const rows = await getDesktopDrizzle().db
+    .select({
+      createdAt: desktopStockMovements.createdAt,
+      itemCode: items.code,
+      itemName: items.nameAr,
+      warehouseName: warehouses.nameAr,
+      direction: desktopStockMovements.direction,
+      quantity: desktopStockMovements.quantity,
+      unitCost: desktopStockMovements.unitCost,
+      valueChange: desktopStockMovements.valueChange,
+      sourceType: desktopStockMovements.sourceType,
+      sourceNumber: desktopStockMovements.sourceNumber,
+    })
+    .from(desktopStockMovements)
+    .innerJoin(items, eq(items.id, desktopStockMovements.itemId))
+    .innerJoin(warehouses, eq(warehouses.id, desktopStockMovements.warehouseId))
+    .where(eq(desktopStockMovements.organizationId, organizationId))
+    .orderBy(sql`${desktopStockMovements.createdAt} DESC`)
+    .limit(200);
+
+  return rows.map((row): DesktopStockMovementRow => ({
+    createdAt: Number(row.createdAt ?? 0),
+    itemCode: row.itemCode,
+    itemName: row.itemName ?? row.itemCode,
+    warehouseName: row.warehouseName,
+    direction: row.direction,
+    quantity: toNumber(row.quantity),
+    unitCost: toNumber(row.unitCost),
+    valueChange: toNumber(row.valueChange),
+    sourceType: row.sourceType,
+    sourceNumber: row.sourceNumber,
+  }));
 }
 
 export async function getDesktopPurchaseReceipt(organizationId: string, number: string) {
