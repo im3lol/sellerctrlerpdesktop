@@ -242,6 +242,159 @@ export const itemBalances = sqliteTable(
   (table) => [uniqueIndex("item_balances_unique").on(table.itemId, table.warehouseId)],
 );
 
+export const businessPartners = sqliteTable(
+  "business_partners",
+  {
+    id: id(),
+    organizationId: text("organization_id")
+      .notNull()
+      .references(() => organizations.id, { onDelete: "cascade" }),
+    type: text("type").notNull(),
+    code: text("code").notNull(),
+    nameAr: text("name_ar").notNull(),
+    nameEn: text("name_en"),
+    phone: text("phone"),
+    email: text("email"),
+    taxNumber: text("tax_number"),
+    isActive: active(),
+    createdAt: now(),
+    updatedAt: updatedAt(),
+  },
+  (table) => [
+    uniqueIndex("business_partners_org_code_idx").on(table.organizationId, table.code),
+    index("business_partners_org_type_idx").on(table.organizationId, table.type),
+    check("business_partners_type_check", sql`${table.type} IN ('SUPPLIER', 'CUSTOMER')`),
+  ],
+);
+
+export const desktopPurchaseOrders = sqliteTable(
+  "desktop_purchase_orders",
+  {
+    id: id(),
+    organizationId: text("organization_id")
+      .notNull()
+      .references(() => organizations.id, { onDelete: "cascade" }),
+    number: text("number").notNull(),
+    supplierId: text("supplier_id")
+      .notNull()
+      .references(() => businessPartners.id, { onDelete: "restrict" }),
+    warehouseId: text("warehouse_id")
+      .notNull()
+      .references(() => warehouses.id, { onDelete: "restrict" }),
+    orderDate: text("order_date").notNull(),
+    status: text("status").notNull().default("DRAFT"),
+    notes: text("notes"),
+    subtotal: scaled("subtotal").notNull().default(0),
+    shippingTotal: scaled("shipping_total").notNull().default(0),
+    discountTotal: scaled("discount_total").notNull().default(0),
+    taxTotal: scaled("tax_total").notNull().default(0),
+    grandTotal: scaled("grand_total").notNull().default(0),
+    createdBy: text("created_by").references(() => users.id, { onDelete: "set null" }),
+    confirmedAt: timestamp("confirmed_at"),
+    createdAt: now(),
+    updatedAt: updatedAt(),
+  },
+  (table) => [
+    uniqueIndex("desktop_purchase_orders_org_number_idx").on(table.organizationId, table.number),
+    index("desktop_purchase_orders_supplier_idx").on(table.supplierId),
+    check("desktop_purchase_orders_status_check", sql`${table.status} IN ('DRAFT', 'CONFIRMED', 'CANCELLED')`),
+  ],
+);
+
+export const desktopPurchaseOrderLines = sqliteTable(
+  "desktop_purchase_order_lines",
+  {
+    id: id(),
+    purchaseOrderId: text("purchase_order_id")
+      .notNull()
+      .references(() => desktopPurchaseOrders.id, { onDelete: "cascade" }),
+    organizationId: text("organization_id")
+      .notNull()
+      .references(() => organizations.id, { onDelete: "cascade" }),
+    itemId: text("item_id")
+      .notNull()
+      .references(() => items.id, { onDelete: "restrict" }),
+    itemCode: text("item_code").notNull(),
+    externalCodes: text("external_codes", { mode: "json" }).$type<string[]>().notNull().default(sql`'[]'`),
+    quantity: scaled("quantity").notNull(),
+    availableQuantity: scaled("available_quantity").notNull().default(0),
+    lastPurchasePrice: scaled("last_purchase_price").notNull().default(0),
+    unitPrice: scaled("unit_price").notNull().default(0),
+    shippingPerUnit: scaled("shipping_per_unit").notNull().default(0),
+    discountPerUnit: scaled("discount_per_unit").notNull().default(0),
+    taxAmount: scaled("tax_amount").notNull().default(0),
+    lineTotal: scaled("line_total").notNull().default(0),
+    createdAt: now(),
+  },
+  (table) => [
+    index("desktop_purchase_order_lines_order_idx").on(table.purchaseOrderId),
+    check("desktop_purchase_order_lines_qty_check", sql`${table.quantity} > 0`),
+  ],
+);
+
+export const desktopSalesOrders = sqliteTable(
+  "desktop_sales_orders",
+  {
+    id: id(),
+    organizationId: text("organization_id")
+      .notNull()
+      .references(() => organizations.id, { onDelete: "cascade" }),
+    number: text("number").notNull(),
+    customerId: text("customer_id")
+      .notNull()
+      .references(() => businessPartners.id, { onDelete: "restrict" }),
+    orderDate: text("order_date").notNull(),
+    status: text("status").notNull().default("DRAFT"),
+    notes: text("notes"),
+    subtotal: scaled("subtotal").notNull().default(0),
+    discountTotal: scaled("discount_total").notNull().default(0),
+    taxTotal: scaled("tax_total").notNull().default(0),
+    grandTotal: scaled("grand_total").notNull().default(0),
+    createdBy: text("created_by").references(() => users.id, { onDelete: "set null" }),
+    confirmedAt: timestamp("confirmed_at"),
+    createdAt: now(),
+    updatedAt: updatedAt(),
+  },
+  (table) => [
+    uniqueIndex("desktop_sales_orders_org_number_idx").on(table.organizationId, table.number),
+    index("desktop_sales_orders_customer_idx").on(table.customerId),
+    check("desktop_sales_orders_status_check", sql`${table.status} IN ('DRAFT', 'CONFIRMED', 'CANCELLED')`),
+  ],
+);
+
+export const desktopSalesOrderLines = sqliteTable(
+  "desktop_sales_order_lines",
+  {
+    id: id(),
+    salesOrderId: text("sales_order_id")
+      .notNull()
+      .references(() => desktopSalesOrders.id, { onDelete: "cascade" }),
+    organizationId: text("organization_id")
+      .notNull()
+      .references(() => organizations.id, { onDelete: "cascade" }),
+    itemId: text("item_id")
+      .notNull()
+      .references(() => items.id, { onDelete: "restrict" }),
+    warehouseId: text("warehouse_id")
+      .notNull()
+      .references(() => warehouses.id, { onDelete: "restrict" }),
+    itemCode: text("item_code").notNull(),
+    externalCodes: text("external_codes", { mode: "json" }).$type<string[]>().notNull().default(sql`'[]'`),
+    quantity: scaled("quantity").notNull(),
+    availableQuantity: scaled("available_quantity").notNull().default(0),
+    lastSalesPrice: scaled("last_sales_price").notNull().default(0),
+    unitPrice: scaled("unit_price").notNull().default(0),
+    discountAmount: scaled("discount_amount").notNull().default(0),
+    taxAmount: scaled("tax_amount").notNull().default(0),
+    lineTotal: scaled("line_total").notNull().default(0),
+    createdAt: now(),
+  },
+  (table) => [
+    index("desktop_sales_order_lines_order_idx").on(table.salesOrderId),
+    check("desktop_sales_order_lines_qty_check", sql`${table.quantity} > 0`),
+  ],
+);
+
 export const documentSequences = sqliteTable(
   "document_sequences",
   {
@@ -278,4 +431,3 @@ export const auditLogs = sqliteTable(
     index("audit_logs_entity_idx").on(table.entityType, table.entityId),
   ],
 );
-

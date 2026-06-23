@@ -1,4 +1,5 @@
 import { redirect } from "next/navigation";
+import { connection } from "next/server";
 import { Sidebar } from "@/components/app-shell/sidebar";
 import { Topbar } from "@/components/app-shell/topbar";
 import { desktopSetupExists, getDesktopCurrentUser, getDesktopUserOrganizations } from "@/lib/desktop/session";
@@ -15,6 +16,7 @@ const localAttendance: AttendanceSnapshot = {
 };
 
 export default async function DesktopWorkspaceLayout({ children }: { children: React.ReactNode }) {
+  await connection();
   if (!isDesktopMode()) redirect("/dashboard");
   if (!(await desktopSetupExists())) redirect("/desktop/setup");
 

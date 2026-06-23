@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { sql } from "drizzle-orm";
+import { connection } from "next/server";
 import { auditLogs, organizations, users } from "@/db/desktop-schema";
 import { NAV } from "@/components/app-shell/nav-config";
 import { PageHeader } from "@/components/page-header";
@@ -11,6 +12,7 @@ import { getDesktopDrizzle } from "@/lib/desktop/db";
 import { getDesktopCurrentUser } from "@/lib/desktop/session";
 
 export default async function DesktopDashboardPage() {
+  await connection();
   const user = await getDesktopCurrentUser();
   const { db } = getDesktopDrizzle();
   const [[userCount], [organizationCount], [auditCount]] = await Promise.all([
