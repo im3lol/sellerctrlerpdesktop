@@ -20,6 +20,7 @@ import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import {
+  getDesktopAccountingOverview,
   getDesktopActiveOrganization,
   getDesktopCustomerReceipt,
   getDesktopCustomerReceiptDraftData,
@@ -75,6 +76,87 @@ const STOCK_SOURCE_LABELS: Record<string, string> = {
   STOCK_TRANSFER: "تحويل مخزني",
   STOCK_ADJUSTMENT: "تسوية مخزون",
 };
+
+async function DesktopAccountingDashboardPage() {
+  const organization = await requireDesktopOrg();
+  const overview = await getDesktopAccountingOverview(organization.id);
+  const cards = [
+    { label: "صافي المبيعات", value: overview.netRevenue, icon: "TrendingUp", tone: "text-emerald-600" },
+    { label: "صافي المشتريات", value: overview.netPurchases, icon: "ShoppingCart", tone: "text-blue-600" },
+    { label: "العملاء المستحق عليهم", value: overview.accountsReceivable, icon: "CircleDollarSign", tone: "text-amber-600" },
+    { label: "الموردون المستحق لهم", value: overview.accountsPayable, icon: "CreditCard", tone: "text-destructive" },
+    { label: "قيمة المخزون", value: overview.inventoryValue, icon: "Warehouse", tone: "text-primary" },
+    { label: "صافي النقد التشغيلي", value: overview.cashNet, icon: "Wallet", tone: overview.cashNet >= 0 ? "text-emerald-600" : "text-destructive" },
+  ];
+  const links = [
+    { label: "فواتير البيع", href: "/desktop/erp/sales/invoices", value: overview.salesInvoicesTotal, note: "إيراد مؤكد قبل المرتجعات" },
+    { label: "مرتجعات البيع", href: "/desktop/erp/sales/returns", value: overview.salesReturnsTotal, note: "تخفيض مباشر للمبيعات" },
+    { label: "فواتير الشراء", href: "/desktop/erp/purchases/invoices", value: overview.purchaseInvoicesTotal, note: "التزام موردين قبل المرتجعات" },
+    { label: "مرتجعات الشراء", href: "/desktop/erp/purchases/returns", value: overview.purchaseReturnsTotal, note: "تخفيض مباشر للمشتريات" },
+    { label: "سندات التحصيل", href: "/desktop/erp/sales/receipts", value: overview.customerReceiptsTotal, note: "تحصيل مؤكد من العملاء" },
+    { label: "سندات الدفع", href: "/desktop/erp/purchases/payments", value: overview.supplierPaymentsTotal, note: "مدفوعات مؤكدة للموردين" },
+  ];
+  return (
+    <div className="space-y-6">
+      <PageHeader title="المحاسبة" description="ملخص محاسبي محلي مشتق من المستندات المؤكدة. دفتر القيود الفعلي سيكون المرحلة التالية.">
+        <Badge variant="secondary">Operational accounting</Badge>
+      </PageHeader>
+      <div className="grid gap-4 md:grid-cols-3">
+        {cards.map((card) => (
+          <Card key={card.label} className="p-5">
+            <div className="mb-3 flex items-center justify-between">
+              <p className="text-sm text-muted-foreground">{card.label}</p>
+              <Icon name={card.icon} className={`size-5 ${card.tone}`} />
+            </div>
+            <p className={`text-2xl font-bold ${card.tone}`}>{displayMoney(card.value)}</p>
+          </Card>
+        ))}
+      </div>
+      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+        {links.map((entry) => (
+          <Link key={entry.href} href={entry.href} className="rounded-xl border bg-card p-4 transition hover:border-primary/40 hover:bg-accent/40">
+            <div className="mb-2 flex items-center justify-between gap-3">
+              <span className="font-medium">{entry.label}</span>
+              <Badge variant="secondary">{displayMoney(entry.value)}</Badge>
+            </div>
+            <p className="text-sm text-muted-foreground">{entry.note}</p>
+          </Link>
+        ))}
+      </div>
+      <Card className="overflow-hidden p-0">
+        <div className="border-b p-4">
+          <h2 className="font-semibold">آخر المستندات المالية</h2>
+          <p className="text-sm text-muted-foreground">فواتير، سندات، ومرتجعات من دورات البيع والشراء المحلية</p>
+        </div>
+        <Table>
+          <TableHeader>
+            <TableRow>
+              <TableHead className="text-start">الرقم</TableHead>
+              <TableHead className="text-start">النوع</TableHead>
+              <TableHead className="text-start">الطرف</TableHead>
+              <TableHead className="text-start">التاريخ</TableHead>
+              <TableHead className="text-start">الحالة</TableHead>
+              <TableHead className="text-start">المبلغ</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {overview.documents.map((document) => (
+              <TableRow key={`${document.type}-${document.number}`}>
+                <TableCell><Link className="font-semibold text-primary" href={document.href}>{document.number}</Link></TableCell>
+                <TableCell>{document.type}</TableCell>
+                <TableCell>{document.party}</TableCell>
+                <TableCell>{document.date}</TableCell>
+                <TableCell><Badge variant={document.status.includes("DRAFT") ? "secondary" : "default"}>{document.status}</Badge></TableCell>
+                <TableCell>{displayMoney(document.amount)}</TableCell>
+              </TableRow>
+            ))}
+            {!overview.documents.length && <TableRow><TableCell colSpan={6} className="py-8 text-center text-muted-foreground">لا توجد مستندات مالية بعد</TableCell></TableRow>}
+          </TableBody>
+        </Table>
+      </Card>
+    </div>
+  );
+}
 
 async function requireDesktopOrg() {
   const user = await getDesktopCurrentUser();
@@ -1839,6 +1921,7 @@ export default async function DesktopModulePage({ params }: { params: Promise<{ 
   if (originalPath === "/erp/inventory/adjustments") return <DesktopStockAdjustmentsPage />;
   if (originalPath === "/erp/inventory/reorder") return <DesktopInventoryReorderPage />;
   if (originalPath === "/erp/inventory/items") return <DesktopInventoryItemsPage />;
+  if (originalPath === "/erp/accounting") return <DesktopAccountingDashboardPage />;
   if (originalPath === "/erp/sales") return <DesktopSalesDashboardPage />;
   if (originalPath === "/erp/sales/orders") return <DesktopSalesOrdersPage />;
   if (originalPath === "/erp/sales/deliveries") return <DesktopSalesDeliveriesPage />;

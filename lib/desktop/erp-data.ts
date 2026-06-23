@@ -325,6 +325,30 @@ export type DesktopInventoryItemDetail = {
   totalValue: number;
 };
 
+export type DesktopAccountingOverview = {
+  salesInvoicesTotal: number;
+  purchaseInvoicesTotal: number;
+  salesReturnsTotal: number;
+  purchaseReturnsTotal: number;
+  customerReceiptsTotal: number;
+  supplierPaymentsTotal: number;
+  accountsReceivable: number;
+  accountsPayable: number;
+  inventoryValue: number;
+  netRevenue: number;
+  netPurchases: number;
+  cashNet: number;
+  documents: {
+    number: string;
+    date: string;
+    type: string;
+    party: string;
+    status: string;
+    amount: number;
+    href: string;
+  }[];
+};
+
 export async function getDesktopActiveOrganization(userId: string) {
   const { db } = getDesktopDrizzle();
   const [organization] = await db
@@ -411,6 +435,116 @@ export async function getDesktopErpDraftData(organizationId: string) {
       codes: codesByItem.get(item.id) ?? [],
       stock: stockByItem.get(item.id) ?? [],
     })),
+  };
+}
+
+export async function getDesktopAccountingOverview(organizationId: string): Promise<DesktopAccountingOverview> {
+  const [
+    salesInvoices,
+    purchaseInvoices,
+    salesReturns,
+    purchaseReturns,
+    customerReceipts,
+    supplierPayments,
+    stockBalances,
+  ] = await Promise.all([
+    listDesktopSalesInvoices(organizationId),
+    listDesktopPurchaseInvoices(organizationId),
+    listDesktopSalesReturns(organizationId),
+    listDesktopPurchaseReturns(organizationId),
+    listDesktopCustomerReceipts(organizationId),
+    listDesktopSupplierPayments(organizationId),
+    listDesktopStockBalances(organizationId),
+  ]);
+
+  const confirmedSalesInvoices = salesInvoices.filter((row) => row.status === "CONFIRMED");
+  const confirmedPurchaseInvoices = purchaseInvoices.filter((row) => row.status === "CONFIRMED");
+  const confirmedSalesReturns = salesReturns.filter((row) => row.status === "CONFIRMED");
+  const confirmedPurchaseReturns = purchaseReturns.filter((row) => row.status === "CONFIRMED");
+  const confirmedCustomerReceipts = customerReceipts.filter((row) => row.status === "CONFIRMED");
+  const confirmedSupplierPayments = supplierPayments.filter((row) => row.status === "CONFIRMED");
+
+  const salesInvoicesTotal = confirmedSalesInvoices.reduce((sum, row) => sum + toNumber(row.grandTotal), 0);
+  const purchaseInvoicesTotal = confirmedPurchaseInvoices.reduce((sum, row) => sum + toNumber(row.grandTotal), 0);
+  const salesReturnsTotal = confirmedSalesReturns.reduce((sum, row) => sum + toNumber(row.grandTotal), 0);
+  const purchaseReturnsTotal = confirmedPurchaseReturns.reduce((sum, row) => sum + toNumber(row.grandTotal), 0);
+  const customerReceiptsTotal = confirmedCustomerReceipts.reduce((sum, row) => sum + toNumber(row.amount), 0);
+  const supplierPaymentsTotal = confirmedSupplierPayments.reduce((sum, row) => sum + toNumber(row.amount), 0);
+  const inventoryValue = stockBalances.reduce((sum, row) => sum + row.value, 0);
+
+  const documents = [
+    ...salesInvoices.map((row) => ({
+      number: row.number,
+      date: row.invoiceDate,
+      type: "فاتورة بيع",
+      party: row.customerName,
+      status: `${row.status} / ${row.paymentStatus}`,
+      amount: toNumber(row.grandTotal),
+      href: `/desktop/erp/sales/invoices/${row.number}`,
+    })),
+    ...purchaseInvoices.map((row) => ({
+      number: row.number,
+      date: row.invoiceDate,
+      type: "فاتورة شراء",
+      party: row.supplierName,
+      status: `${row.status} / ${row.paymentStatus}`,
+      amount: toNumber(row.grandTotal),
+      href: `/desktop/erp/purchases/invoices/${row.number}`,
+    })),
+    ...customerReceipts.map((row) => ({
+      number: row.number,
+      date: row.receiptDate,
+      type: "سند تحصيل",
+      party: row.customerName,
+      status: row.status,
+      amount: toNumber(row.amount),
+      href: "/desktop/erp/sales/receipts",
+    })),
+    ...supplierPayments.map((row) => ({
+      number: row.number,
+      date: row.paymentDate,
+      type: "سند دفع",
+      party: row.supplierName,
+      status: row.status,
+      amount: toNumber(row.amount),
+      href: "/desktop/erp/purchases/payments",
+    })),
+    ...salesReturns.map((row) => ({
+      number: row.number,
+      date: row.returnDate,
+      type: "مرتجع بيع",
+      party: row.customerName,
+      status: row.status,
+      amount: toNumber(row.grandTotal),
+      href: `/desktop/erp/sales/returns/${row.number}`,
+    })),
+    ...purchaseReturns.map((row) => ({
+      number: row.number,
+      date: row.returnDate,
+      type: "مرتجع شراء",
+      party: row.supplierName,
+      status: row.status,
+      amount: toNumber(row.grandTotal),
+      href: `/desktop/erp/purchases/returns/${row.number}`,
+    })),
+  ]
+    .sort((a, b) => b.date.localeCompare(a.date) || b.number.localeCompare(a.number))
+    .slice(0, 8);
+
+  return {
+    salesInvoicesTotal,
+    purchaseInvoicesTotal,
+    salesReturnsTotal,
+    purchaseReturnsTotal,
+    customerReceiptsTotal,
+    supplierPaymentsTotal,
+    accountsReceivable: Math.max(0, salesInvoicesTotal - salesReturnsTotal - customerReceiptsTotal),
+    accountsPayable: Math.max(0, purchaseInvoicesTotal - purchaseReturnsTotal - supplierPaymentsTotal),
+    inventoryValue,
+    netRevenue: salesInvoicesTotal - salesReturnsTotal,
+    netPurchases: purchaseInvoicesTotal - purchaseReturnsTotal,
+    cashNet: customerReceiptsTotal - supplierPaymentsTotal,
+    documents,
   };
 }
 
