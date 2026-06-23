@@ -151,6 +151,19 @@ const salesReturnSchema = z.object({
   lines: z.array(salesReturnLineSchema).min(1),
 });
 
+const stockTransferLineSchema = z.object({
+  itemId: z.string().uuid(),
+  fromWarehouseId: z.string().uuid(),
+  toWarehouseId: z.string().uuid(),
+  quantity: positiveDecimal,
+});
+
+const stockTransferSchema = z.object({
+  transferDate: z.string().min(8),
+  notes: z.string().optional(),
+  lines: z.array(stockTransferLineSchema).min(1),
+});
+
 type DbRow = Record<string, unknown>;
 
 async function requireDesktopContext() {
@@ -485,6 +498,111 @@ export async function createDesktopSalesOrderAction(input: unknown): Promise<Des
   });
   revalidatePath("/desktop/erp/sales/orders");
   redirect(`/desktop/erp/sales/orders/${number}`);
+}
+
+export async function createDesktopStockTransferAction(input: unknown): Promise<DesktopDocumentActionState> {
+  const parsed = stockTransferSchema.safeParse(input);
+  if (!parsed.success) return { ok: false, error: parsed.error.issues[0]?.message ?? "Invalid stock transfer" };
+
+  const { user, organization } = await requireDesktopContext();
+  const { sqlite, db } = getDesktopDrizzle();
+  const transferId = randomUUID();
+  let number = "";
+
+  try {
+    sqlite.exec("BEGIN IMMEDIATE");
+    number = nextDocumentNumber("TR", organization.id);
+
+    let totalQuantity = 0;
+    let totalValue = 0;
+    const lineRows = parsed.data.lines.map((line) => {
+      if (line.fromWarehouseId === line.toWarehouseId) throw new Error("TRANSFER_WAREHOUSES_MUST_DIFFER");
+      const sourceWarehouse = sqlite
+        .prepare("SELECT id FROM warehouses WHERE id = ? AND organization_id = ? AND is_active = 1")
+        .get(line.fromWarehouseId, organization.id);
+      const destinationWarehouse = sqlite
+        .prepare("SELECT id FROM warehouses WHERE id = ? AND organization_id = ? AND is_active = 1")
+        .get(line.toWarehouseId, organization.id);
+      if (!sourceWarehouse || !destinationWarehouse) throw new Error("INVALID_WAREHOUSE");
+
+      const item = itemSnapshot(line.itemId, organization.id);
+      const stock = availableQuantity(line.itemId, line.fromWarehouseId);
+      const quantity = toScaledInteger(line.quantity);
+      const lineValue = scaledLineValue(quantity, stock.avgCost);
+      totalQuantity += quantity;
+      totalValue += lineValue;
+      return {
+        id: randomUUID(),
+        itemId: line.itemId,
+        fromWarehouseId: line.fromWarehouseId,
+        toWarehouseId: line.toWarehouseId,
+        item,
+        quantity,
+        availableQuantity: stock.quantity,
+        unitCost: stock.avgCost,
+        lineValue,
+      };
+    });
+
+    sqlite
+      .prepare(`
+        INSERT INTO desktop_stock_transfers(
+          id, organization_id, number, transfer_date, status, notes,
+          total_quantity, total_value, created_by
+        ) VALUES (?, ?, ?, ?, 'DRAFT', ?, ?, ?, ?)
+      `)
+      .run(
+        transferId,
+        organization.id,
+        number,
+        parsed.data.transferDate,
+        parsed.data.notes ?? null,
+        totalQuantity,
+        totalValue,
+        user.id,
+      );
+
+    const insertLine = sqlite.prepare(`
+      INSERT INTO desktop_stock_transfer_lines(
+        id, stock_transfer_id, organization_id, item_id, from_warehouse_id, to_warehouse_id,
+        item_code, external_codes, quantity, available_quantity, unit_cost, line_value
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+    for (const line of lineRows) {
+      insertLine.run(
+        line.id,
+        transferId,
+        organization.id,
+        line.itemId,
+        line.fromWarehouseId,
+        line.toWarehouseId,
+        line.item.code,
+        JSON.stringify(line.item.externalCodes),
+        line.quantity,
+        line.availableQuantity,
+        line.unitCost,
+        line.lineValue,
+      );
+    }
+    sqlite.exec("COMMIT");
+  } catch (error) {
+    sqlite.exec("ROLLBACK");
+    return { ok: false, error: error instanceof Error ? error.message : "Could not save stock transfer" };
+  }
+
+  await db.insert(auditLogs).values({
+    id: randomUUID(),
+    organizationId: organization.id,
+    userId: user.id,
+    action: "CREATE",
+    entityType: "DESKTOP_STOCK_TRANSFER",
+    entityId: transferId,
+    entityNumber: number,
+    summary: "تم حفظ تحويل مخزني محلي كمسودة",
+    metadata: { status: "DRAFT" },
+  });
+  revalidatePath("/desktop/erp/inventory/transfers");
+  redirect(`/desktop/erp/inventory/transfers/${number}`);
 }
 
 export async function createDesktopPurchaseReceiptAction(input: unknown): Promise<DesktopDocumentActionState> {
@@ -1654,6 +1772,116 @@ function confirmPurchaseReturn(number: string, organizationId: string, userId: s
   }
 }
 
+function confirmStockTransfer(number: string, organizationId: string, userId: string): DesktopConfirmInternalState {
+  const { sqlite } = getDesktopDrizzle();
+  const transfer = sqlite
+    .prepare("SELECT id, status FROM desktop_stock_transfers WHERE organization_id = ? AND number = ?")
+    .get(organizationId, number) as DbRow | undefined;
+  if (!transfer) return { ok: false, error: "Document not found" };
+  if (transfer.status !== "DRAFT") return { ok: false, error: "Only draft documents can be confirmed" };
+
+  const lines = sqlite
+    .prepare(`
+      SELECT id, item_id, from_warehouse_id, to_warehouse_id, quantity
+      FROM desktop_stock_transfer_lines
+      WHERE stock_transfer_id = ?
+    `)
+    .all(String(transfer.id)) as DbRow[];
+  if (!lines.length) return { ok: false, error: "Stock transfer has no lines" };
+
+  sqlite.exec("BEGIN IMMEDIATE");
+  try {
+    let totalValue = 0;
+    for (const line of lines) {
+      const itemId = String(line.item_id);
+      const fromWarehouseId = String(line.from_warehouse_id);
+      const toWarehouseId = String(line.to_warehouse_id);
+      const transferQuantity = Number(line.quantity ?? 0);
+      if (fromWarehouseId === toWarehouseId) throw new Error("TRANSFER_WAREHOUSES_MUST_DIFFER");
+
+      const source = sqlite
+        .prepare("SELECT id, quantity, avg_cost FROM item_balances WHERE item_id = ? AND warehouse_id = ?")
+        .get(itemId, fromWarehouseId) as DbRow | undefined;
+      const sourceQuantity = Number(source?.quantity ?? 0);
+      const unitCost = Number(source?.avg_cost ?? 0);
+      if (!source || sourceQuantity < transferQuantity) throw new Error("INSUFFICIENT_STOCK");
+      const lineValue = scaledLineValue(transferQuantity, unitCost);
+      totalValue += lineValue;
+
+      sqlite
+        .prepare("UPDATE item_balances SET quantity = ?, updated_at = ? WHERE id = ?")
+        .run(sourceQuantity - transferQuantity, Date.now(), String(source.id));
+
+      const destination = sqlite
+        .prepare("SELECT id, quantity, avg_cost FROM item_balances WHERE item_id = ? AND warehouse_id = ?")
+        .get(itemId, toWarehouseId) as DbRow | undefined;
+      if (destination) {
+        const destinationQuantity = Number(destination.quantity ?? 0);
+        const destinationCost = Number(destination.avg_cost ?? 0);
+        const newQuantity = destinationQuantity + transferQuantity;
+        const newCost = newQuantity > 0
+          ? Math.round((scaledLineValue(destinationQuantity, destinationCost) + lineValue) * 10_000 / newQuantity)
+          : unitCost;
+        sqlite
+          .prepare("UPDATE item_balances SET quantity = ?, avg_cost = ?, updated_at = ? WHERE id = ?")
+          .run(newQuantity, newCost, Date.now(), String(destination.id));
+      } else {
+        sqlite
+          .prepare("INSERT INTO item_balances(id, item_id, warehouse_id, quantity, avg_cost, updated_at) VALUES (?, ?, ?, ?, ?, ?)")
+          .run(randomUUID(), itemId, toWarehouseId, transferQuantity, unitCost, Date.now());
+      }
+
+      sqlite
+        .prepare("UPDATE desktop_stock_transfer_lines SET unit_cost = ?, line_value = ? WHERE id = ?")
+        .run(unitCost, lineValue, String(line.id));
+
+      const insertMovement = sqlite.prepare(`
+        INSERT INTO desktop_stock_movements(
+          id, organization_id, item_id, warehouse_id, direction, quantity, unit_cost,
+          value_change, source_type, source_id, source_number, source_line_id, created_by
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'STOCK_TRANSFER', ?, ?, ?, ?)
+      `);
+      insertMovement.run(
+        randomUUID(),
+        organizationId,
+        itemId,
+        fromWarehouseId,
+        "OUT",
+        transferQuantity,
+        unitCost,
+        -Math.abs(lineValue),
+        String(transfer.id),
+        number,
+        String(line.id),
+        userId,
+      );
+      insertMovement.run(
+        randomUUID(),
+        organizationId,
+        itemId,
+        toWarehouseId,
+        "IN",
+        transferQuantity,
+        unitCost,
+        lineValue,
+        String(transfer.id),
+        number,
+        String(line.id),
+        userId,
+      );
+    }
+
+    sqlite
+      .prepare("UPDATE desktop_stock_transfers SET status = 'CONFIRMED', total_value = ?, confirmed_at = ?, updated_at = ? WHERE id = ?")
+      .run(totalValue, Date.now(), Date.now(), String(transfer.id));
+    sqlite.exec("COMMIT");
+    return { ok: true, entityId: String(transfer.id) };
+  } catch (error) {
+    sqlite.exec("ROLLBACK");
+    return { ok: false, error: error instanceof Error ? error.message : "Could not confirm stock transfer" };
+  }
+}
+
 function confirmCustomerReceipt(number: string, organizationId: string): DesktopConfirmInternalState {
   const { sqlite } = getDesktopDrizzle();
   const receipt = sqlite
@@ -1767,8 +1995,8 @@ function confirmPurchaseReceipt(number: string, organizationId: string, userId: 
   }
 }
 
-export async function confirmDesktopDocumentAction(input: { type: "purchase" | "sales" | "purchaseReceipt" | "purchaseInvoice" | "supplierPayment" | "purchaseReturn" | "salesDelivery" | "salesInvoice" | "customerReceipt" | "salesReturn"; number: string }): Promise<DesktopDocumentActionState> {
-  const parsed = z.object({ type: z.enum(["purchase", "sales", "purchaseReceipt", "purchaseInvoice", "supplierPayment", "purchaseReturn", "salesDelivery", "salesInvoice", "customerReceipt", "salesReturn"]), number: z.string().min(3) }).safeParse(input);
+export async function confirmDesktopDocumentAction(input: { type: "purchase" | "sales" | "purchaseReceipt" | "purchaseInvoice" | "supplierPayment" | "purchaseReturn" | "salesDelivery" | "salesInvoice" | "customerReceipt" | "salesReturn" | "stockTransfer"; number: string }): Promise<DesktopDocumentActionState> {
+  const parsed = z.object({ type: z.enum(["purchase", "sales", "purchaseReceipt", "purchaseInvoice", "supplierPayment", "purchaseReturn", "salesDelivery", "salesInvoice", "customerReceipt", "salesReturn", "stockTransfer"]), number: z.string().min(3) }).safeParse(input);
   if (!parsed.success) return { ok: false, error: "Invalid document" };
   const { user, organization } = await requireDesktopContext();
   const { sqlite, db } = getDesktopDrizzle();
@@ -1880,6 +2108,26 @@ export async function confirmDesktopDocumentAction(input: { type: "purchase" | "
     revalidatePath(`/desktop/erp/sales/returns/${parsed.data.number}`);
     revalidatePath("/desktop/erp/inventory/stock");
     revalidatePath("/desktop/erp/sales/returns");
+    return { ok: true };
+  }
+  if (parsed.data.type === "stockTransfer") {
+    const confirmed = confirmStockTransfer(parsed.data.number, organization.id, user.id);
+    if (!confirmed.ok) return confirmed;
+    await db.insert(auditLogs).values({
+      id: randomUUID(),
+      organizationId: organization.id,
+      userId: user.id,
+      action: "CONFIRM",
+      entityType: "DESKTOP_STOCK_TRANSFER",
+      entityId: confirmed.entityId,
+      entityNumber: parsed.data.number,
+      summary: "تم تأكيد تحويل مخزني محلي وتحديث الرصيد بين المستودعات",
+      metadata: { status: "CONFIRMED", stockMovement: true },
+    });
+    revalidatePath(`/desktop/erp/inventory/transfers/${parsed.data.number}`);
+    revalidatePath("/desktop/erp/inventory/transfers");
+    revalidatePath("/desktop/erp/inventory/stock");
+    revalidatePath("/desktop/erp/inventory/ledger");
     return { ok: true };
   }
 

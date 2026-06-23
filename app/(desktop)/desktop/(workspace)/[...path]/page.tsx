@@ -10,6 +10,7 @@ import { DesktopPurchaseReturnForm } from "@/components/desktop/erp/desktop-purc
 import { DesktopSalesDeliveryForm } from "@/components/desktop/erp/desktop-sales-delivery-form";
 import { DesktopSalesInvoiceForm } from "@/components/desktop/erp/desktop-sales-invoice-form";
 import { DesktopSalesReturnForm } from "@/components/desktop/erp/desktop-sales-return-form";
+import { DesktopStockTransferForm } from "@/components/desktop/erp/desktop-stock-transfer-form";
 import { DesktopSupplierPaymentForm } from "@/components/desktop/erp/desktop-supplier-payment-form";
 import { Icon } from "@/components/icon";
 import { PageHeader } from "@/components/page-header";
@@ -36,6 +37,7 @@ import {
   getDesktopSalesInvoiceDraftData,
   getDesktopSalesReturn,
   getDesktopSalesReturnDraftData,
+  getDesktopStockTransfer,
   getDesktopSupplierPayment,
   getDesktopSupplierPaymentDraftData,
   listDesktopPurchaseInvoices,
@@ -49,6 +51,7 @@ import {
   listDesktopSalesReturns,
   listDesktopStockBalances,
   listDesktopStockMovements,
+  listDesktopStockTransfers,
   listDesktopSupplierPayments,
 } from "@/lib/desktop/erp-data";
 import { getDesktopCurrentUser } from "@/lib/desktop/session";
@@ -63,6 +66,7 @@ const STOCK_SOURCE_LABELS: Record<string, string> = {
   SALES_DELIVERY: "صرف بيع",
   SALES_RETURN: "مرتجع مبيعات",
   PURCHASE_RETURN: "مرتجع مشتريات",
+  STOCK_TRANSFER: "تحويل مخزني",
 };
 
 async function requireDesktopOrg() {
@@ -199,6 +203,19 @@ async function DesktopCustomerReceiptNewPage() {
         <Badge variant="secondary">CR draft</Badge>
       </PageHeader>
       <DesktopCustomerReceiptForm invoices={invoices} />
+    </div>
+  );
+}
+
+async function DesktopStockTransferNewPage() {
+  const organization = await requireDesktopOrg();
+  const data = await getDesktopErpDraftData(organization.id);
+  return (
+    <div className="space-y-6">
+      <PageHeader title="تحويل مخزني جديد" description="تحويل بين المستودعات. الحفظ مسودة، والتأكيد فقط هو الذي ينشئ حركة مخزون وارد ومنصرف.">
+        <Badge variant="secondary">TR draft</Badge>
+      </PageHeader>
+      <DesktopStockTransferForm organizationName={organization.nameAr} warehouses={data.warehouses} items={data.items} />
     </div>
   );
 }
@@ -729,6 +746,93 @@ async function DesktopInventoryLedgerPage() {
   );
 }
 
+async function DesktopStockTransfersPage() {
+  const organization = await requireDesktopOrg();
+  const transfers = await listDesktopStockTransfers(organization.id);
+  return (
+    <div className="space-y-6">
+      <PageHeader title="التحويلات المخزنية" description="تحويلات محلية بين المستودعات داخل تطبيق Desktop">
+        <Button asChild><Link href="/desktop/erp/inventory/transfers/new">تحويل مخزني جديد</Link></Button>
+      </PageHeader>
+      <Card className="overflow-hidden p-0">
+        <Table>
+          <TableHeader>
+            <TableRow>
+              <TableHead className="text-start">الرقم</TableHead>
+              <TableHead className="text-start">التاريخ</TableHead>
+              <TableHead className="text-start">الحالة</TableHead>
+              <TableHead className="text-start">إجمالي الكمية</TableHead>
+              <TableHead className="text-start">قيمة الحركة</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {transfers.map((transfer) => (
+              <TableRow key={transfer.number}>
+                <TableCell><Link className="font-semibold text-primary" href={`/desktop/erp/inventory/transfers/${transfer.number}`}>{transfer.number}</Link></TableCell>
+                <TableCell>{transfer.transferDate}</TableCell>
+                <TableCell><Badge variant={transfer.status === "DRAFT" ? "secondary" : "default"}>{transfer.status}</Badge></TableCell>
+                <TableCell>{displayQty(transfer.totalQuantity)}</TableCell>
+                <TableCell>{displayMoney(transfer.totalValue)}</TableCell>
+              </TableRow>
+            ))}
+            {!transfers.length && <TableRow><TableCell colSpan={5} className="py-8 text-center text-muted-foreground">لا توجد تحويلات مخزنية بعد</TableCell></TableRow>}
+          </TableBody>
+        </Table>
+      </Card>
+    </div>
+  );
+}
+
+async function DesktopStockTransferDetailPage({ number }: { number: string }) {
+  const organization = await requireDesktopOrg();
+  const transfer = await getDesktopStockTransfer(organization.id, number);
+  if (!transfer) return <DesktopStockTransfersPage />;
+  return (
+    <div className="space-y-6">
+      <PageHeader title={`تحويل مخزني ${transfer.number}`} description={`تاريخ ${transfer.transferDate} | ${transfer.notes ?? "بدون ملاحظات"}`}>
+        <Badge variant={transfer.status === "DRAFT" ? "secondary" : "default"}>{transfer.status}</Badge>
+        {transfer.status === "DRAFT" && <DesktopConfirmButton type="stockTransfer" number={transfer.number} />}
+      </PageHeader>
+      <Card className="overflow-hidden p-0">
+        <Table>
+          <TableHeader>
+            <TableRow>
+              <TableHead className="text-start">الصنف</TableHead>
+              <TableHead className="text-start">الكود</TableHead>
+              <TableHead className="text-start">الأكواد</TableHead>
+              <TableHead className="text-start">من مستودع</TableHead>
+              <TableHead className="text-start">إلى مستودع</TableHead>
+              <TableHead className="text-start">الكمية</TableHead>
+              <TableHead className="text-start">المتاح وقت الحفظ</TableHead>
+              <TableHead className="text-start">التكلفة</TableHead>
+              <TableHead className="text-start">القيمة</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {transfer.lines.map((line, index) => (
+              <TableRow key={`${line.itemCode}-${index}`}>
+                <TableCell>{line.itemName}</TableCell>
+                <TableCell className="font-mono text-xs">{line.itemCode}</TableCell>
+                <TableCell className="max-w-72 truncate text-xs text-muted-foreground">{line.externalCodes.join(" | ") || "-"}</TableCell>
+                <TableCell>{line.fromWarehouseName}</TableCell>
+                <TableCell>{line.toWarehouseName}</TableCell>
+                <TableCell>{displayQty(line.quantity)}</TableCell>
+                <TableCell>{displayQty(line.availableQuantity)}</TableCell>
+                <TableCell>{displayMoney(line.unitCost)}</TableCell>
+                <TableCell className="font-semibold">{displayMoney(line.lineValue)}</TableCell>
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
+      </Card>
+      <Card className="ms-auto max-w-md p-5 text-sm">
+        <div className="flex justify-between"><span>إجمالي الكمية</span><strong>{displayQty(transfer.totalQuantity)}</strong></div>
+        <div className="mt-3 flex justify-between border-t pt-3 text-base text-primary"><span>قيمة الحركة</span><strong>{displayMoney(transfer.totalValue)}</strong></div>
+      </Card>
+    </div>
+  );
+}
+
 async function DesktopPurchaseReceiptDetailPage({ number }: { number: string }) {
   const organization = await requireDesktopOrg();
   const receipt = await getDesktopPurchaseReceipt(organization.id, number);
@@ -1178,6 +1282,7 @@ export default async function DesktopModulePage({ params }: { params: Promise<{ 
   if (originalPath === "/erp/sales/invoices/new") return <DesktopSalesInvoiceNewPage />;
   if (originalPath === "/erp/sales/returns/new") return <DesktopSalesReturnNewPage />;
   if (originalPath === "/erp/sales/receipts/new") return <DesktopCustomerReceiptNewPage />;
+  if (originalPath === "/erp/inventory/transfers/new") return <DesktopStockTransferNewPage />;
   if (originalPath === "/erp/purchases/orders") return <DesktopPurchaseOrdersPage />;
   if (originalPath === "/erp/purchases/receipts") return <DesktopPurchaseReceiptsPage />;
   if (originalPath === "/erp/purchases/invoices") return <DesktopPurchaseInvoicesPage />;
@@ -1185,6 +1290,7 @@ export default async function DesktopModulePage({ params }: { params: Promise<{ 
   if (originalPath === "/erp/purchases/returns") return <DesktopPurchaseReturnsPage />;
   if (originalPath === "/erp/inventory/stock") return <DesktopInventoryStockPage />;
   if (originalPath === "/erp/inventory/ledger") return <DesktopInventoryLedgerPage />;
+  if (originalPath === "/erp/inventory/transfers") return <DesktopStockTransfersPage />;
   if (originalPath === "/erp/sales/orders") return <DesktopSalesOrdersPage />;
   if (originalPath === "/erp/sales/deliveries") return <DesktopSalesDeliveriesPage />;
   if (originalPath === "/erp/sales/invoices") return <DesktopSalesInvoicesPage />;
@@ -1219,6 +1325,9 @@ export default async function DesktopModulePage({ params }: { params: Promise<{ 
   }
   if (path.length === 4 && path[0] === "erp" && path[1] === "sales" && path[2] === "receipts") {
     return <DesktopCustomerReceiptDetailPage number={path[3]} />;
+  }
+  if (path.length === 4 && path[0] === "erp" && path[1] === "inventory" && path[2] === "transfers") {
+    return <DesktopStockTransferDetailPage number={path[3]} />;
   }
   const section = NAV.find(
     (candidate) =>

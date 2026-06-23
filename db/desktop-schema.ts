@@ -938,6 +938,65 @@ export const desktopStockMovements = sqliteTable(
   ],
 );
 
+export const desktopStockTransfers = sqliteTable(
+  "desktop_stock_transfers",
+  {
+    id: id(),
+    organizationId: text("organization_id")
+      .notNull()
+      .references(() => organizations.id, { onDelete: "cascade" }),
+    number: text("number").notNull(),
+    transferDate: text("transfer_date").notNull(),
+    status: text("status").notNull().default("DRAFT"),
+    notes: text("notes"),
+    totalQuantity: scaled("total_quantity").notNull().default(0),
+    totalValue: scaled("total_value").notNull().default(0),
+    createdBy: text("created_by").references(() => users.id, { onDelete: "set null" }),
+    confirmedAt: timestamp("confirmed_at"),
+    createdAt: now(),
+    updatedAt: updatedAt(),
+  },
+  (table) => [
+    uniqueIndex("desktop_stock_transfers_org_number_idx").on(table.organizationId, table.number),
+    check("desktop_stock_transfers_status_check", sql`${table.status} IN ('DRAFT', 'CONFIRMED', 'CANCELLED')`),
+  ],
+);
+
+export const desktopStockTransferLines = sqliteTable(
+  "desktop_stock_transfer_lines",
+  {
+    id: id(),
+    stockTransferId: text("stock_transfer_id")
+      .notNull()
+      .references(() => desktopStockTransfers.id, { onDelete: "cascade" }),
+    organizationId: text("organization_id")
+      .notNull()
+      .references(() => organizations.id, { onDelete: "cascade" }),
+    itemId: text("item_id")
+      .notNull()
+      .references(() => items.id, { onDelete: "restrict" }),
+    fromWarehouseId: text("from_warehouse_id")
+      .notNull()
+      .references(() => warehouses.id, { onDelete: "restrict" }),
+    toWarehouseId: text("to_warehouse_id")
+      .notNull()
+      .references(() => warehouses.id, { onDelete: "restrict" }),
+    itemCode: text("item_code").notNull(),
+    externalCodes: text("external_codes", { mode: "json" }).$type<string[]>().notNull().default(sql`'[]'`),
+    quantity: scaled("quantity").notNull(),
+    availableQuantity: scaled("available_quantity").notNull().default(0),
+    unitCost: scaled("unit_cost").notNull().default(0),
+    lineValue: scaled("line_value").notNull().default(0),
+    createdAt: now(),
+  },
+  (table) => [
+    index("desktop_stock_transfer_lines_transfer_idx").on(table.stockTransferId),
+    index("desktop_stock_transfer_lines_item_idx").on(table.organizationId, table.itemId),
+    check("desktop_stock_transfer_lines_qty_check", sql`${table.quantity} > 0`),
+    check("desktop_stock_transfer_lines_wh_check", sql`${table.fromWarehouseId} <> ${table.toWarehouseId}`),
+  ],
+);
+
 export const documentSequences = sqliteTable(
   "document_sequences",
   {

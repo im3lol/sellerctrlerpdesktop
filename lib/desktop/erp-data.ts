@@ -19,6 +19,8 @@ import {
   desktopSalesReturnLines,
   desktopSalesReturns,
   desktopStockMovements,
+  desktopStockTransferLines,
+  desktopStockTransfers,
   desktopSupplierPayments,
   itemBalances,
   itemCodes,
@@ -224,6 +226,34 @@ export type DesktopStockMovementRow = {
   valueChange: number;
   sourceType: string;
   sourceNumber: string;
+};
+
+export type DesktopStockTransferRow = {
+  number: string;
+  transferDate: string;
+  status: string;
+  totalQuantity: number;
+  totalValue: number;
+};
+
+export type DesktopStockTransferDetail = {
+  number: string;
+  transferDate: string;
+  status: string;
+  totalQuantity: number;
+  totalValue: number;
+  notes: string | null;
+  lines: {
+    itemCode: string;
+    itemName: string;
+    fromWarehouseName: string;
+    toWarehouseName: string;
+    externalCodes: string[];
+    quantity: number;
+    availableQuantity: number;
+    unitCost: number;
+    lineValue: number;
+  }[];
 };
 
 export async function getDesktopActiveOrganization(userId: string) {
@@ -1486,6 +1516,87 @@ export async function listDesktopStockMovements(organizationId: string) {
     sourceType: row.sourceType,
     sourceNumber: row.sourceNumber,
   }));
+}
+
+export async function listDesktopStockTransfers(organizationId: string) {
+  const rows = await getDesktopDrizzle().db
+    .select({
+      number: desktopStockTransfers.number,
+      transferDate: desktopStockTransfers.transferDate,
+      status: desktopStockTransfers.status,
+      totalQuantity: desktopStockTransfers.totalQuantity,
+      totalValue: desktopStockTransfers.totalValue,
+    })
+    .from(desktopStockTransfers)
+    .where(eq(desktopStockTransfers.organizationId, organizationId))
+    .orderBy(sql`${desktopStockTransfers.createdAt} DESC`);
+
+  return rows.map((row): DesktopStockTransferRow => ({
+    ...row,
+    totalQuantity: toNumber(row.totalQuantity),
+    totalValue: toNumber(row.totalValue),
+  }));
+}
+
+export async function getDesktopStockTransfer(organizationId: string, number: string) {
+  const { db } = getDesktopDrizzle();
+  const [transfer] = await db
+    .select({
+      id: desktopStockTransfers.id,
+      number: desktopStockTransfers.number,
+      transferDate: desktopStockTransfers.transferDate,
+      status: desktopStockTransfers.status,
+      totalQuantity: desktopStockTransfers.totalQuantity,
+      totalValue: desktopStockTransfers.totalValue,
+      notes: desktopStockTransfers.notes,
+    })
+    .from(desktopStockTransfers)
+    .where(sql`${desktopStockTransfers.organizationId} = ${organizationId} AND ${desktopStockTransfers.number} = ${number}`)
+    .limit(1);
+  if (!transfer) return null;
+
+  const [lineRows, warehouseRows] = await Promise.all([
+    db
+      .select({
+        itemCode: desktopStockTransferLines.itemCode,
+        itemName: items.nameAr,
+        fromWarehouseId: desktopStockTransferLines.fromWarehouseId,
+        toWarehouseId: desktopStockTransferLines.toWarehouseId,
+        externalCodes: desktopStockTransferLines.externalCodes,
+        quantity: desktopStockTransferLines.quantity,
+        availableQuantity: desktopStockTransferLines.availableQuantity,
+        unitCost: desktopStockTransferLines.unitCost,
+        lineValue: desktopStockTransferLines.lineValue,
+      })
+      .from(desktopStockTransferLines)
+      .innerJoin(items, eq(items.id, desktopStockTransferLines.itemId))
+      .where(eq(desktopStockTransferLines.stockTransferId, transfer.id)),
+    db
+      .select({ id: warehouses.id, nameAr: warehouses.nameAr })
+      .from(warehouses)
+      .where(eq(warehouses.organizationId, organizationId)),
+  ]);
+
+  const warehouseById = new Map(warehouseRows.map((row) => [row.id, row.nameAr]));
+  return {
+    number: transfer.number,
+    transferDate: transfer.transferDate,
+    status: transfer.status,
+    totalQuantity: toNumber(transfer.totalQuantity),
+    totalValue: toNumber(transfer.totalValue),
+    notes: transfer.notes,
+    lines: lineRows.map((line) => ({
+      itemCode: line.itemCode,
+      itemName: line.itemName ?? line.itemCode,
+      fromWarehouseName: warehouseById.get(line.fromWarehouseId) ?? "-",
+      toWarehouseName: warehouseById.get(line.toWarehouseId) ?? "-",
+      externalCodes: line.externalCodes,
+      quantity: toNumber(line.quantity),
+      availableQuantity: toNumber(line.availableQuantity),
+      unitCost: toNumber(line.unitCost),
+      lineValue: toNumber(line.lineValue),
+    })),
+  } satisfies DesktopStockTransferDetail;
 }
 
 export async function getDesktopPurchaseReceipt(organizationId: string, number: string) {
