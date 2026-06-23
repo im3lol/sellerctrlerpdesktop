@@ -24,6 +24,7 @@ import {
   getDesktopCustomerReceipt,
   getDesktopCustomerReceiptDraftData,
   getDesktopErpDraftData,
+  getDesktopInventoryItem,
   getDesktopPurchaseInvoice,
   getDesktopPurchaseInvoiceDraftData,
   getDesktopPurchaseOrder,
@@ -47,6 +48,7 @@ import {
   listDesktopPurchaseReceipts,
   listDesktopPurchaseReturns,
   listDesktopCustomerReceipts,
+  listDesktopInventoryItems,
   listDesktopSalesOrders,
   listDesktopSalesDeliveries,
   listDesktopSalesInvoices,
@@ -988,6 +990,133 @@ async function DesktopInventoryReorderPage() {
   );
 }
 
+async function DesktopInventoryItemsPage() {
+  const organization = await requireDesktopOrg();
+  const rows = await listDesktopInventoryItems(organization.id);
+  const totalStockValue = rows.reduce((sum, row) => sum + row.stockValue, 0);
+  const activeCount = rows.filter((row) => row.isActive).length;
+  return (
+    <div className="space-y-6">
+      <PageHeader title="الأصناف" description={`${rows.length} صنف محلي داخل قاعدة بيانات الديسكتوب`}>
+        <Badge variant="secondary">Item master</Badge>
+      </PageHeader>
+      <div className="grid gap-4 md:grid-cols-3">
+        <Card className="p-5"><p className="text-sm text-muted-foreground">الأصناف النشطة</p><p className="text-2xl font-bold">{activeCount}</p></Card>
+        <Card className="p-5"><p className="text-sm text-muted-foreground">إجمالي الكمية</p><p className="text-2xl font-bold">{displayQty(rows.reduce((sum, row) => sum + row.onHand, 0))}</p></Card>
+        <Card className="p-5"><p className="text-sm text-muted-foreground">قيمة المخزون</p><p className="text-2xl font-bold">{displayMoney(totalStockValue)}</p></Card>
+      </div>
+      <Card className="overflow-hidden p-0">
+        <Table>
+          <TableHeader>
+            <TableRow>
+              <TableHead className="text-start">الكود</TableHead>
+              <TableHead className="text-start">الصنف</TableHead>
+              <TableHead className="text-start">الأكواد</TableHead>
+              <TableHead className="text-start">سعر البيع</TableHead>
+              <TableHead className="text-start">المتاح</TableHead>
+              <TableHead className="text-start">قيمة المخزون</TableHead>
+              <TableHead className="text-start">حد الطلب</TableHead>
+              <TableHead className="text-start">الحالة</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {rows.map((row) => (
+              <TableRow key={row.code}>
+                <TableCell><Link className="font-mono text-xs font-semibold text-primary" href={`/desktop/erp/inventory/items/${encodeURIComponent(row.code)}`}>{row.code}</Link></TableCell>
+                <TableCell>{row.name}</TableCell>
+                <TableCell>{row.codeCount > 0 ? <Badge variant="secondary">{row.codeCount}</Badge> : "-"}</TableCell>
+                <TableCell>{displayMoney(row.sellPrice)}</TableCell>
+                <TableCell>{displayQty(row.onHand)}</TableCell>
+                <TableCell>{displayMoney(row.stockValue)}</TableCell>
+                <TableCell>{displayQty(row.minStock)}</TableCell>
+                <TableCell><Badge variant={row.isActive ? "default" : "secondary"}>{row.isActive ? "نشط" : "متوقف"}</Badge></TableCell>
+              </TableRow>
+            ))}
+            {!rows.length && <TableRow><TableCell colSpan={8} className="py-8 text-center text-muted-foreground">لا توجد أصناف بعد</TableCell></TableRow>}
+          </TableBody>
+        </Table>
+      </Card>
+    </div>
+  );
+}
+
+async function DesktopInventoryItemDetailPage({ code }: { code: string }) {
+  const organization = await requireDesktopOrg();
+  const item = await getDesktopInventoryItem(organization.id, decodeURIComponent(code));
+  if (!item) return <DesktopInventoryItemsPage />;
+  return (
+    <div className="space-y-6">
+      <PageHeader title={item.nameAr ?? item.nameEn ?? item.code} description={`الكود الداخلي: ${item.code}`}>
+        <Badge variant={item.isActive ? "default" : "secondary"}>{item.isActive ? "نشط" : "متوقف"}</Badge>
+      </PageHeader>
+      <div className="grid gap-6 lg:grid-cols-[280px_1fr]">
+        <Card className="p-4">
+          <div className="grid aspect-square place-items-center overflow-hidden rounded-xl border bg-muted/40">
+            {item.image ? (
+              // eslint-disable-next-line @next/next/no-img-element
+              <img src={item.image} alt={item.nameAr ?? item.code} className="size-full object-cover" />
+            ) : (
+              <Icon name="Image" className="size-12 text-muted-foreground" />
+            )}
+          </div>
+        </Card>
+        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+          <Card className="p-5"><p className="text-sm text-muted-foreground">الاسم العربي</p><p className="font-semibold">{item.nameAr ?? "-"}</p></Card>
+          <Card className="p-5"><p className="text-sm text-muted-foreground">الاسم الإنجليزي</p><p className="font-semibold">{item.nameEn ?? "-"}</p></Card>
+          <Card className="p-5"><p className="text-sm text-muted-foreground">سعر البيع</p><p className="font-semibold">{displayMoney(item.sellPrice)}</p></Card>
+          <Card className="p-5"><p className="text-sm text-muted-foreground">حد إعادة الطلب</p><p className="font-semibold">{displayQty(item.minStock)}</p></Card>
+          <Card className="p-5"><p className="text-sm text-muted-foreground">المتاح الكلي</p><p className="font-semibold">{displayQty(item.totalQuantity)}</p></Card>
+          <Card className="p-5"><p className="text-sm text-muted-foreground">قيمة المخزون</p><p className="font-semibold">{displayMoney(item.totalValue)}</p></Card>
+        </div>
+      </div>
+      <Card className="p-5">
+        <h2 className="mb-3 font-semibold">الأكواد المرتبطة</h2>
+        {item.codes.length ? (
+          <div className="flex flex-wrap gap-2">
+            {item.codes.map((codeRow) => (
+              <span key={`${codeRow.codeType}-${codeRow.code}`} className="inline-flex items-center gap-2 rounded-lg border px-3 py-1.5 text-sm">
+                <Badge variant={codeRow.isPrimary ? "default" : "secondary"}>{codeRow.codeType}</Badge>
+                <span className="font-mono">{codeRow.code}</span>
+              </span>
+            ))}
+          </div>
+        ) : (
+          <p className="text-sm text-muted-foreground">لا توجد أكواد خارجية أو باركود لهذا الصنف.</p>
+        )}
+      </Card>
+      {item.description && (
+        <Card className="p-5">
+          <h2 className="mb-3 font-semibold">الوصف</h2>
+          <p className="whitespace-pre-wrap text-sm leading-relaxed text-muted-foreground">{item.description}</p>
+        </Card>
+      )}
+      <Card className="overflow-hidden p-0">
+        <Table>
+          <TableHeader>
+            <TableRow>
+              <TableHead className="text-start">المستودع</TableHead>
+              <TableHead className="text-start">الكمية</TableHead>
+              <TableHead className="text-start">متوسط التكلفة</TableHead>
+              <TableHead className="text-start">القيمة</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {item.stock.map((row) => (
+              <TableRow key={row.warehouseName}>
+                <TableCell>{row.warehouseName}</TableCell>
+                <TableCell>{displayQty(row.quantity)}</TableCell>
+                <TableCell>{displayMoney(row.avgCost)}</TableCell>
+                <TableCell className="font-semibold">{displayMoney(row.value)}</TableCell>
+              </TableRow>
+            ))}
+            {!item.stock.length && <TableRow><TableCell colSpan={4} className="py-8 text-center text-muted-foreground">لا يوجد رصيد مخزون لهذا الصنف بعد</TableCell></TableRow>}
+          </TableBody>
+        </Table>
+      </Card>
+    </div>
+  );
+}
+
 async function DesktopPurchaseReceiptDetailPage({ number }: { number: string }) {
   const organization = await requireDesktopOrg();
   const receipt = await getDesktopPurchaseReceipt(organization.id, number);
@@ -1449,6 +1578,7 @@ export default async function DesktopModulePage({ params }: { params: Promise<{ 
   if (originalPath === "/erp/inventory/transfers") return <DesktopStockTransfersPage />;
   if (originalPath === "/erp/inventory/adjustments") return <DesktopStockAdjustmentsPage />;
   if (originalPath === "/erp/inventory/reorder") return <DesktopInventoryReorderPage />;
+  if (originalPath === "/erp/inventory/items") return <DesktopInventoryItemsPage />;
   if (originalPath === "/erp/sales/orders") return <DesktopSalesOrdersPage />;
   if (originalPath === "/erp/sales/deliveries") return <DesktopSalesDeliveriesPage />;
   if (originalPath === "/erp/sales/invoices") return <DesktopSalesInvoicesPage />;
@@ -1489,6 +1619,9 @@ export default async function DesktopModulePage({ params }: { params: Promise<{ 
   }
   if (path.length === 4 && path[0] === "erp" && path[1] === "inventory" && path[2] === "adjustments") {
     return <DesktopStockAdjustmentDetailPage number={path[3]} />;
+  }
+  if (path.length === 4 && path[0] === "erp" && path[1] === "inventory" && path[2] === "items") {
+    return <DesktopInventoryItemDetailPage code={path[3]} />;
   }
   const section = NAV.find(
     (candidate) =>

@@ -297,6 +297,34 @@ export type DesktopReorderAlertRow = {
   status: "OUT" | "LOW";
 };
 
+export type DesktopInventoryItemRow = {
+  code: string;
+  name: string;
+  sellPrice: number;
+  minStock: number;
+  maxStock: number | null;
+  codeCount: number;
+  onHand: number;
+  stockValue: number;
+  isActive: boolean;
+};
+
+export type DesktopInventoryItemDetail = {
+  code: string;
+  nameAr: string | null;
+  nameEn: string | null;
+  sellPrice: number;
+  minStock: number;
+  maxStock: number | null;
+  description: string | null;
+  image: string | null;
+  isActive: boolean;
+  codes: { codeType: string; code: string; isPrimary: boolean }[];
+  stock: { warehouseName: string; quantity: number; avgCost: number; value: number }[];
+  totalQuantity: number;
+  totalValue: number;
+};
+
 export async function getDesktopActiveOrganization(userId: string) {
   const { db } = getDesktopDrizzle();
   const [organization] = await db
@@ -1761,6 +1789,127 @@ export async function listDesktopReorderAlerts(organizationId: string) {
     })
     .filter((row): row is DesktopReorderAlertRow => row !== null)
     .sort((a, b) => a.onHand - b.onHand || a.itemCode.localeCompare(b.itemCode));
+}
+
+export async function listDesktopInventoryItems(organizationId: string) {
+  const { db } = getDesktopDrizzle();
+  const [itemRows, codeRows, balanceRows] = await Promise.all([
+    db
+      .select({
+        id: items.id,
+        code: items.code,
+        nameAr: items.nameAr,
+        nameEn: items.nameEn,
+        sellPrice: items.sellPrice,
+        minStock: items.minStock,
+        maxStock: items.maxStock,
+        isActive: items.isActive,
+      })
+      .from(items)
+      .where(eq(items.organizationId, organizationId))
+      .orderBy(sql`${items.code} ASC`),
+    db
+      .select({
+        itemId: itemCodes.itemId,
+        count: sql<number>`COUNT(${itemCodes.id})`,
+      })
+      .from(itemCodes)
+      .where(eq(itemCodes.organizationId, organizationId))
+      .groupBy(itemCodes.itemId),
+    db
+      .select({
+        itemId: itemBalances.itemId,
+        quantity: sql<number>`COALESCE(SUM(${itemBalances.quantity}), 0)`,
+        value: sql<number>`COALESCE(SUM(${itemBalances.quantity} * ${itemBalances.avgCost} / 10000), 0)`,
+      })
+      .from(itemBalances)
+      .innerJoin(items, eq(items.id, itemBalances.itemId))
+      .where(eq(items.organizationId, organizationId))
+      .groupBy(itemBalances.itemId),
+  ]);
+
+  const codeCountByItem = new Map(codeRows.map((row) => [row.itemId, Number(row.count ?? 0)]));
+  const balanceByItem = new Map(balanceRows.map((row) => [row.itemId, { quantity: toNumber(row.quantity), value: toNumber(row.value) }]));
+  return itemRows.map((item): DesktopInventoryItemRow => {
+    const balance = balanceByItem.get(item.id) ?? { quantity: 0, value: 0 };
+    return {
+      code: item.code,
+      name: item.nameAr ?? item.nameEn ?? item.code,
+      sellPrice: toNumber(item.sellPrice),
+      minStock: toNumber(item.minStock),
+      maxStock: item.maxStock == null ? null : toNumber(item.maxStock),
+      codeCount: codeCountByItem.get(item.id) ?? 0,
+      onHand: balance.quantity,
+      stockValue: balance.value,
+      isActive: Boolean(item.isActive),
+    };
+  });
+}
+
+export async function getDesktopInventoryItem(organizationId: string, code: string) {
+  const { db } = getDesktopDrizzle();
+  const [item] = await db
+    .select({
+      id: items.id,
+      code: items.code,
+      nameAr: items.nameAr,
+      nameEn: items.nameEn,
+      sellPrice: items.sellPrice,
+      minStock: items.minStock,
+      maxStock: items.maxStock,
+      description: items.description,
+      image: items.image,
+      isActive: items.isActive,
+    })
+    .from(items)
+    .where(sql`${items.organizationId} = ${organizationId} AND ${items.code} = ${code}`)
+    .limit(1);
+  if (!item) return null;
+
+  const [codes, stockRows] = await Promise.all([
+    db
+      .select({ codeType: itemCodes.codeType, code: itemCodes.code, isPrimary: itemCodes.isPrimary })
+      .from(itemCodes)
+      .where(eq(itemCodes.itemId, item.id))
+      .orderBy(sql`${itemCodes.isPrimary} DESC, ${itemCodes.code} ASC`),
+    db
+      .select({
+        warehouseName: warehouses.nameAr,
+        quantity: itemBalances.quantity,
+        avgCost: itemBalances.avgCost,
+      })
+      .from(itemBalances)
+      .innerJoin(warehouses, eq(warehouses.id, itemBalances.warehouseId))
+      .where(eq(itemBalances.itemId, item.id))
+      .orderBy(sql`${warehouses.nameAr} ASC`),
+  ]);
+
+  const stock = stockRows.map((row) => {
+    const quantity = toNumber(row.quantity);
+    const avgCost = toNumber(row.avgCost);
+    return {
+      warehouseName: row.warehouseName,
+      quantity,
+      avgCost,
+      value: quantity * avgCost,
+    };
+  });
+
+  return {
+    code: item.code,
+    nameAr: item.nameAr,
+    nameEn: item.nameEn,
+    sellPrice: toNumber(item.sellPrice),
+    minStock: toNumber(item.minStock),
+    maxStock: item.maxStock == null ? null : toNumber(item.maxStock),
+    description: item.description,
+    image: item.image,
+    isActive: Boolean(item.isActive),
+    codes: codes.map((row) => ({ codeType: row.codeType, code: row.code, isPrimary: Boolean(row.isPrimary) })),
+    stock,
+    totalQuantity: stock.reduce((sum, row) => sum + row.quantity, 0),
+    totalValue: stock.reduce((sum, row) => sum + row.value, 0),
+  } satisfies DesktopInventoryItemDetail;
 }
 
 export async function getDesktopPurchaseReceipt(organizationId: string, number: string) {
