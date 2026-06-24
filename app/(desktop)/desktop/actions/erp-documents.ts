@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { z } from "zod";
-import { auditLogs } from "@/db/desktop-schema";
+import { auditLogs, desktopAccounts } from "@/db/desktop-schema";
 import { getDesktopDrizzle } from "@/lib/desktop/db";
 import { getDesktopActiveOrganization } from "@/lib/desktop/erp-data";
 import { isDesktopMode } from "@/lib/desktop/runtime";
@@ -190,6 +190,12 @@ const journalEntrySchema = z.object({
   entryDate: z.string().min(8),
   memo: z.string().optional(),
   lines: z.array(journalEntryLineSchema).min(2),
+});
+
+const accountSchema = z.object({
+  code: z.string().trim().min(2).max(32),
+  nameAr: z.string().trim().min(2).max(120),
+  type: z.enum(["ASSET", "LIABILITY", "EQUITY", "REVENUE", "EXPENSE"]),
 });
 
 type DbRow = Record<string, unknown>;
@@ -1878,6 +1884,40 @@ export async function createDesktopJournalEntryAction(input: unknown): Promise<D
   });
   revalidatePath("/desktop/erp/accounting/journal");
   redirect(`/desktop/erp/accounting/journal/${number}`);
+}
+
+export async function createDesktopAccountAction(input: unknown): Promise<DesktopDocumentActionState> {
+  const parsed = accountSchema.safeParse(input);
+  if (!parsed.success) return { ok: false, error: "Invalid account" };
+  const { user, organization } = await requireDesktopContext();
+  const { sqlite, db } = getDesktopDrizzle();
+  const exists = sqlite
+    .prepare("SELECT id FROM desktop_accounts WHERE organization_id = ? AND code = ?")
+    .get(organization.id, parsed.data.code) as DbRow | undefined;
+  if (exists) return { ok: false, error: "Account code already exists" };
+
+  const id = randomUUID();
+  await db.insert(desktopAccounts).values({
+    id,
+    organizationId: organization.id,
+    code: parsed.data.code,
+    nameAr: parsed.data.nameAr,
+    type: parsed.data.type,
+  });
+  await db.insert(auditLogs).values({
+    id: randomUUID(),
+    organizationId: organization.id,
+    userId: user.id,
+    action: "CREATE",
+    entityType: "DESKTOP_ACCOUNT",
+    entityId: id,
+    entityNumber: parsed.data.code,
+    summary: "تم إنشاء حساب محلي في دليل الحسابات",
+    metadata: { code: parsed.data.code, type: parsed.data.type },
+  });
+  revalidatePath("/desktop/erp/accounting/chart");
+  revalidatePath("/desktop/erp/accounting/journal/new");
+  return { ok: true };
 }
 
 function confirmSupplierPayment(number: string, organizationId: string): DesktopConfirmInternalState {

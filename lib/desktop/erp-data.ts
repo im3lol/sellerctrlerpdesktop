@@ -359,6 +359,13 @@ export type DesktopAccountOption = {
   type: string;
 };
 
+export type DesktopChartAccountRow = DesktopAccountOption & {
+  isActive: boolean;
+  totalDebit: number;
+  totalCredit: number;
+  balance: number;
+};
+
 export type DesktopJournalEntryRow = {
   number: string;
   entryDate: string;
@@ -521,6 +528,41 @@ export async function getDesktopJournalDraftData(organizationId: string) {
     .where(sql`${desktopAccounts.organizationId} = ${organizationId} AND ${desktopAccounts.isActive} = 1`)
     .orderBy(sql`${desktopAccounts.code} ASC`);
   return { accounts } satisfies { accounts: DesktopAccountOption[] };
+}
+
+export async function listDesktopChartAccounts(organizationId: string): Promise<DesktopChartAccountRow[]> {
+  await ensureDesktopDefaultAccounts(organizationId);
+  const rows = await getDesktopDrizzle().db
+    .select({
+      id: desktopAccounts.id,
+      code: desktopAccounts.code,
+      nameAr: desktopAccounts.nameAr,
+      type: desktopAccounts.type,
+      isActive: desktopAccounts.isActive,
+      totalDebit: sql<number>`COALESCE(SUM(CASE WHEN ${desktopJournalEntries.status} = 'POSTED' THEN ${desktopJournalEntryLines.debit} ELSE 0 END), 0)`,
+      totalCredit: sql<number>`COALESCE(SUM(CASE WHEN ${desktopJournalEntries.status} = 'POSTED' THEN ${desktopJournalEntryLines.credit} ELSE 0 END), 0)`,
+    })
+    .from(desktopAccounts)
+    .leftJoin(desktopJournalEntryLines, eq(desktopJournalEntryLines.accountId, desktopAccounts.id))
+    .leftJoin(desktopJournalEntries, eq(desktopJournalEntries.id, desktopJournalEntryLines.journalEntryId))
+    .where(eq(desktopAccounts.organizationId, organizationId))
+    .groupBy(desktopAccounts.id)
+    .orderBy(sql`${desktopAccounts.code} ASC`);
+  return rows.map((row) => {
+    const totalDebit = toNumber(row.totalDebit);
+    const totalCredit = toNumber(row.totalCredit);
+    const normalDebit = ["ASSET", "EXPENSE"].includes(row.type);
+    return {
+      id: row.id,
+      code: row.code,
+      nameAr: row.nameAr,
+      type: row.type,
+      isActive: Boolean(row.isActive),
+      totalDebit,
+      totalCredit,
+      balance: normalDebit ? totalDebit - totalCredit : totalCredit - totalDebit,
+    };
+  });
 }
 
 export async function listDesktopJournalEntries(organizationId: string): Promise<DesktopJournalEntryRow[]> {

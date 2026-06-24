@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { connection } from "next/server";
 import { NAV } from "@/components/app-shell/nav-config";
+import { DesktopAccountForm } from "@/components/desktop/erp/desktop-account-form";
 import { DesktopCustomerReceiptForm } from "@/components/desktop/erp/desktop-customer-receipt-form";
 import { DesktopConfirmButton } from "@/components/desktop/erp/desktop-confirm-button";
 import { DesktopJournalEntryForm } from "@/components/desktop/erp/desktop-journal-entry-form";
@@ -53,6 +54,7 @@ import {
   listDesktopPurchaseReturns,
   listDesktopCustomerReceipts,
   listDesktopAccountingLedger,
+  listDesktopChartAccounts,
   listDesktopInventoryItems,
   listDesktopJournalEntries,
   listDesktopSalesOrders,
@@ -257,6 +259,69 @@ async function DesktopJournalEntryDetailPage({ number }: { number: string }) {
                 <TableCell>{line.credit ? displayMoney(line.credit) : "-"}</TableCell>
               </TableRow>
             ))}
+          </TableBody>
+        </Table>
+      </Card>
+    </div>
+  );
+}
+
+async function DesktopChartAccountsPage() {
+  const organization = await requireDesktopOrg();
+  const accounts = await listDesktopChartAccounts(organization.id);
+  const grouped = accounts.reduce<Record<string, typeof accounts>>((acc, account) => {
+    const list = acc[account.type] ?? [];
+    list.push(account);
+    acc[account.type] = list;
+    return acc;
+  }, {});
+  const typeLabels: Record<string, string> = {
+    ASSET: "الأصول",
+    LIABILITY: "الالتزامات",
+    EQUITY: "حقوق الملكية",
+    REVENUE: "الإيرادات",
+    EXPENSE: "المصروفات",
+  };
+  return (
+    <div className="space-y-6">
+      <PageHeader title="دليل الحسابات" description="حسابات محلية تستخدم في قيود اليومية ودفتر الأستاذ">
+        <Button asChild><Link href="/desktop/erp/accounting/journal/new">قيد جديد</Link></Button>
+      </PageHeader>
+      <DesktopAccountForm />
+      <div className="grid gap-4 md:grid-cols-5">
+        {Object.entries(typeLabels).map(([type, label]) => (
+          <Card key={type} className="p-5">
+            <p className="text-sm text-muted-foreground">{label}</p>
+            <p className="text-2xl font-bold">{grouped[type]?.length ?? 0}</p>
+          </Card>
+        ))}
+      </div>
+      <Card className="overflow-hidden p-0">
+        <Table>
+          <TableHeader>
+            <TableRow>
+              <TableHead className="text-start">الكود</TableHead>
+              <TableHead className="text-start">اسم الحساب</TableHead>
+              <TableHead className="text-start">النوع</TableHead>
+              <TableHead className="text-start">الحالة</TableHead>
+              <TableHead className="text-start">مدين</TableHead>
+              <TableHead className="text-start">دائن</TableHead>
+              <TableHead className="text-start">الرصيد</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {accounts.map((account) => (
+              <TableRow key={account.id}>
+                <TableCell className="font-medium">{account.code}</TableCell>
+                <TableCell>{account.nameAr}</TableCell>
+                <TableCell>{typeLabels[account.type] ?? account.type}</TableCell>
+                <TableCell><Badge variant={account.isActive ? "default" : "secondary"}>{account.isActive ? "نشط" : "موقوف"}</Badge></TableCell>
+                <TableCell>{displayMoney(account.totalDebit)}</TableCell>
+                <TableCell>{displayMoney(account.totalCredit)}</TableCell>
+                <TableCell className={account.balance < 0 ? "text-destructive" : ""}>{displayMoney(account.balance)}</TableCell>
+              </TableRow>
+            ))}
+            {!accounts.length && <TableRow><TableCell colSpan={7} className="py-8 text-center text-muted-foreground">لا توجد حسابات بعد</TableCell></TableRow>}
           </TableBody>
         </Table>
       </Card>
@@ -2079,6 +2144,7 @@ export default async function DesktopModulePage({ params }: { params: Promise<{ 
   if (originalPath === "/erp/inventory/reorder") return <DesktopInventoryReorderPage />;
   if (originalPath === "/erp/inventory/items") return <DesktopInventoryItemsPage />;
   if (originalPath === "/erp/accounting") return <DesktopAccountingDashboardPage />;
+  if (originalPath === "/erp/accounting/chart") return <DesktopChartAccountsPage />;
   if (originalPath === "/erp/accounting/journal") return <DesktopJournalEntriesPage />;
   if (originalPath === "/erp/accounting/ledger") return <DesktopAccountingLedgerPage />;
   if (originalPath === "/erp/sales") return <DesktopSalesDashboardPage />;
