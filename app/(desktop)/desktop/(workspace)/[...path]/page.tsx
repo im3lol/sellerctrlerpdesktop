@@ -52,6 +52,7 @@ import {
   listDesktopPurchaseReceipts,
   listDesktopPurchaseReturns,
   listDesktopCustomerReceipts,
+  listDesktopAccountingLedger,
   listDesktopInventoryItems,
   listDesktopJournalEntries,
   listDesktopSalesOrders,
@@ -256,6 +257,56 @@ async function DesktopJournalEntryDetailPage({ number }: { number: string }) {
                 <TableCell>{line.credit ? displayMoney(line.credit) : "-"}</TableCell>
               </TableRow>
             ))}
+          </TableBody>
+        </Table>
+      </Card>
+    </div>
+  );
+}
+
+async function DesktopAccountingLedgerPage() {
+  const organization = await requireDesktopOrg();
+  const ledger = await listDesktopAccountingLedger(organization.id);
+  const totalDebit = ledger.reduce((sum, row) => sum + row.totalDebit, 0);
+  const totalCredit = ledger.reduce((sum, row) => sum + row.totalCredit, 0);
+  const activeAccounts = ledger.filter((row) => row.totalDebit > 0 || row.totalCredit > 0).length;
+  return (
+    <div className="space-y-6">
+      <PageHeader title="دفتر الأستاذ" description="أرصدة الحسابات من قيود اليومية المرحلة فقط">
+        <Button asChild><Link href="/desktop/erp/accounting/journal/new">قيد جديد</Link></Button>
+      </PageHeader>
+      <div className="grid gap-4 md:grid-cols-4">
+        <Card className="p-5"><p className="text-sm text-muted-foreground">إجمالي المدين</p><p className="text-2xl font-bold">{displayMoney(totalDebit)}</p></Card>
+        <Card className="p-5"><p className="text-sm text-muted-foreground">إجمالي الدائن</p><p className="text-2xl font-bold">{displayMoney(totalCredit)}</p></Card>
+        <Card className="p-5"><p className="text-sm text-muted-foreground">فرق الميزان</p><p className={`text-2xl font-bold ${totalDebit === totalCredit ? "text-emerald-600" : "text-destructive"}`}>{displayMoney(totalDebit - totalCredit)}</p></Card>
+        <Card className="p-5"><p className="text-sm text-muted-foreground">حسابات عليها حركة</p><p className="text-2xl font-bold">{activeAccounts}</p></Card>
+      </div>
+      <Card className="overflow-hidden p-0">
+        <Table>
+          <TableHeader>
+            <TableRow>
+              <TableHead className="text-start">الكود</TableHead>
+              <TableHead className="text-start">الحساب</TableHead>
+              <TableHead className="text-start">النوع</TableHead>
+              <TableHead className="text-start">طبيعة الرصيد</TableHead>
+              <TableHead className="text-start">مدين</TableHead>
+              <TableHead className="text-start">دائن</TableHead>
+              <TableHead className="text-start">الرصيد</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {ledger.map((row) => (
+              <TableRow key={row.accountCode}>
+                <TableCell className="font-medium">{row.accountCode}</TableCell>
+                <TableCell>{row.accountName}</TableCell>
+                <TableCell>{row.accountType}</TableCell>
+                <TableCell>{row.normalBalance === "DEBIT" ? "مدين" : "دائن"}</TableCell>
+                <TableCell>{displayMoney(row.totalDebit)}</TableCell>
+                <TableCell>{displayMoney(row.totalCredit)}</TableCell>
+                <TableCell className={row.balance < 0 ? "text-destructive" : ""}>{displayMoney(row.balance)}</TableCell>
+              </TableRow>
+            ))}
+            {!ledger.length && <TableRow><TableCell colSpan={7} className="py-8 text-center text-muted-foreground">لا توجد حسابات بعد</TableCell></TableRow>}
           </TableBody>
         </Table>
       </Card>
@@ -2029,6 +2080,7 @@ export default async function DesktopModulePage({ params }: { params: Promise<{ 
   if (originalPath === "/erp/inventory/items") return <DesktopInventoryItemsPage />;
   if (originalPath === "/erp/accounting") return <DesktopAccountingDashboardPage />;
   if (originalPath === "/erp/accounting/journal") return <DesktopJournalEntriesPage />;
+  if (originalPath === "/erp/accounting/ledger") return <DesktopAccountingLedgerPage />;
   if (originalPath === "/erp/sales") return <DesktopSalesDashboardPage />;
   if (originalPath === "/erp/sales/orders") return <DesktopSalesOrdersPage />;
   if (originalPath === "/erp/sales/deliveries") return <DesktopSalesDeliveriesPage />;

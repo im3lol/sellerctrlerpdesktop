@@ -381,6 +381,16 @@ export type DesktopJournalEntryDetail = DesktopJournalEntryRow & {
   }[];
 };
 
+export type DesktopAccountingLedgerRow = {
+  accountCode: string;
+  accountName: string;
+  accountType: string;
+  totalDebit: number;
+  totalCredit: number;
+  balance: number;
+  normalBalance: "DEBIT" | "CREDIT";
+};
+
 const DEFAULT_DESKTOP_ACCOUNTS = [
   { code: "1000", nameAr: "النقدية والبنوك", type: "ASSET" },
   { code: "1100", nameAr: "العملاء", type: "ASSET" },
@@ -583,6 +593,40 @@ export async function getDesktopJournalEntry(organizationId: string, number: str
       credit: toNumber(line.credit),
     })),
   };
+}
+
+export async function listDesktopAccountingLedger(organizationId: string): Promise<DesktopAccountingLedgerRow[]> {
+  await ensureDesktopDefaultAccounts(organizationId);
+  const rows = await getDesktopDrizzle().db
+    .select({
+      accountCode: desktopAccounts.code,
+      accountName: desktopAccounts.nameAr,
+      accountType: desktopAccounts.type,
+      totalDebit: sql<number>`COALESCE(SUM(CASE WHEN ${desktopJournalEntries.status} = 'POSTED' THEN ${desktopJournalEntryLines.debit} ELSE 0 END), 0)`,
+      totalCredit: sql<number>`COALESCE(SUM(CASE WHEN ${desktopJournalEntries.status} = 'POSTED' THEN ${desktopJournalEntryLines.credit} ELSE 0 END), 0)`,
+    })
+    .from(desktopAccounts)
+    .leftJoin(desktopJournalEntryLines, eq(desktopJournalEntryLines.accountId, desktopAccounts.id))
+    .leftJoin(desktopJournalEntries, eq(desktopJournalEntries.id, desktopJournalEntryLines.journalEntryId))
+    .where(eq(desktopAccounts.organizationId, organizationId))
+    .groupBy(desktopAccounts.id)
+    .orderBy(sql`${desktopAccounts.code} ASC`);
+
+  return rows.map((row) => {
+    const totalDebit = toNumber(row.totalDebit);
+    const totalCredit = toNumber(row.totalCredit);
+    const normalBalance = ["ASSET", "EXPENSE"].includes(row.accountType) ? "DEBIT" : "CREDIT";
+    const balance = normalBalance === "DEBIT" ? totalDebit - totalCredit : totalCredit - totalDebit;
+    return {
+      accountCode: row.accountCode,
+      accountName: row.accountName,
+      accountType: row.accountType,
+      totalDebit,
+      totalCredit,
+      balance,
+      normalBalance,
+    };
+  });
 }
 
 export async function getDesktopAccountingOverview(organizationId: string): Promise<DesktopAccountingOverview> {
