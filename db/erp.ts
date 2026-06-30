@@ -108,6 +108,24 @@ export const currencies = pgTable(
   (t) => [uniqueIndex("currencies_org_code_idx").on(t.organizationId, t.code)],
 );
 
+/** Daily exchange rates for multi-currency GL: 1 unit of `currencyCode` = `rate` units of base currency. */
+export const exchangeRates = pgTable(
+  "exchange_rates",
+  {
+    id: pk(),
+    organizationId: orgId(),
+    currencyCode: text("currency_code").notNull(),
+    date: ts("date").notNull(),
+    rate: numeric("rate", { precision: 18, scale: 6 }).notNull().default("1"),
+    createdById: text("created_by_id"),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    uniqueIndex("exchange_rates_org_code_date_idx").on(t.organizationId, t.currencyCode, t.date),
+    index("exchange_rates_org_date_idx").on(t.organizationId, t.date),
+  ],
+);
+
 export const unitsOfMeasure = pgTable(
   "units_of_measure",
   {
@@ -254,6 +272,7 @@ export const stockMovements = pgTable(
     uniqueIndex("stock_movements_org_number_idx").on(t.organizationId, t.number),
     index("stock_movements_item_wh_idx").on(t.organizationId, t.itemId, t.warehouseId),
     index("stock_movements_ref_idx").on(t.referenceType, t.referenceId),
+    index("stock_movements_balance_idx").on(t.organizationId, t.itemId, t.warehouseId, t.createdAt, t.number),
   ],
 );
 
@@ -473,6 +492,8 @@ export const purchaseReceiptLines = pgTable("purchase_receipt_lines", {
   quantity: money("quantity").notNull(), // accepted into stock
   rejectedQty: money("rejected_qty").notNull().default("0"), // inspected & rejected (no stock)
   purchaseInvoiceLineId: text("purchase_invoice_line_id"),
+  batchNo: text("batch_no"), // lot/batch (perishables)
+  expiryDate: ts("expiry_date"),
   notes: text("notes"),
 });
 
@@ -1135,3 +1156,137 @@ export const salesReturnLines = pgTable("sales_return_lines", {
   totalAmount: money("total_amount").notNull().default("0"),
   notes: text("notes"),
 });
+
+/* ══════════════════════════ FIXED ASSETS ══════════════════ */
+
+export const fixedAssets = pgTable(
+  "fixed_assets",
+  {
+    id: pk(),
+    organizationId: orgId(),
+    code: text("code").notNull(),
+    nameAr: text("name_ar").notNull(),
+    category: text("category").notNull().default("OTHER"),
+    purchaseDate: ts("purchase_date").notNull(),
+    purchaseCost: money("purchase_cost").notNull(),
+    salvageValue: money("salvage_value").notNull().default("0"),
+    usefulLifeYears: integer("useful_life_years").notNull().default(5),
+    depreciationMethod: text("depreciation_method").notNull().default("SL"),
+    accumulatedDepreciation: money("accumulated_depreciation").notNull().default("0"),
+    netBookValue: money("net_book_value").notNull().default("0"),
+    status: text("status").notNull().default("ACTIVE"),
+    disposalDate: ts("disposal_date"),
+    disposalProceeds: money("disposal_proceeds"),
+    glAssetAccountId: text("gl_asset_account_id").references(() => accounts.id),
+    glAccumDeprecAccountId: text("gl_accum_deprec_account_id").references(() => accounts.id),
+    glDeprecExpenseAccountId: text("gl_deprec_expense_account_id").references(() => accounts.id),
+    notes: text("notes"),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    uniqueIndex("fixed_assets_org_code_idx").on(t.organizationId, t.code),
+    index("fixed_assets_org_status_idx").on(t.organizationId, t.status),
+  ],
+);
+
+export const assetDepreciationLines = pgTable(
+  "asset_depreciation_lines",
+  {
+    id: pk(),
+    organizationId: orgId(),
+    assetId: text("asset_id").notNull().references(() => fixedAssets.id, { onDelete: "cascade" }),
+    periodYear: integer("period_year").notNull(),
+    periodMonth: integer("period_month").notNull(),
+    amount: money("amount").notNull(),
+    journalEntryId: text("journal_entry_id").references(() => journalEntries.id),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    uniqueIndex("asset_deprec_asset_period_idx").on(t.assetId, t.periodYear, t.periodMonth),
+    index("asset_deprec_org_period_idx").on(t.organizationId, t.periodYear, t.periodMonth),
+  ],
+);
+
+/* ══════════════════════════ BUDGET ════════════════════════ */
+
+export const accountBudgets = pgTable(
+  "account_budgets",
+  {
+    id: pk(),
+    organizationId: orgId(),
+    year: integer("year").notNull(),
+    accountId: text("account_id").notNull().references(() => accounts.id, { onDelete: "cascade" }),
+    amount: money("amount").notNull().default("0"),
+    notes: text("notes"),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    uniqueIndex("account_budgets_org_year_account_idx").on(t.organizationId, t.year, t.accountId),
+    index("account_budgets_org_year_idx").on(t.organizationId, t.year),
+  ],
+);
+
+/* ═══════════════════════ ATTACHMENTS ══════════════════════ */
+
+export const documentAttachments = pgTable(
+  "document_attachments",
+  {
+    id: pk(),
+    organizationId: orgId(),
+    entityType: text("entity_type").notNull(),
+    entityId: text("entity_id").notNull(),
+    fileName: text("file_name").notNull(),
+    fileSize: integer("file_size").notNull(),
+    mimeType: text("mime_type").notNull(),
+    content: text("content").notNull(), // base64-encoded
+    uploadedBy: uuid("uploaded_by").references(() => users.id, { onDelete: "set null" }),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    index("document_attachments_entity_idx").on(t.organizationId, t.entityType, t.entityId),
+  ],
+);
+
+/* ═══════════════════════ BANK ACCOUNTS ════════════════════ */
+
+export const bankAccounts = pgTable(
+  "bank_accounts",
+  {
+    id: pk(),
+    organizationId: orgId(),
+    nameAr: text("name_ar").notNull(),
+    bankName: text("bank_name"),
+    accountNumber: text("account_number"),
+    iban: text("iban"),
+    glAccountId: text("gl_account_id").references((): AnyPgColumn => accounts.id, { onDelete: "set null" }),
+    isActive: boolean("is_active").notNull().default(true),
+    notes: text("notes"),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    index("bank_accounts_org_idx").on(t.organizationId),
+  ],
+);
+
+export const bankStatementLines = pgTable(
+  "bank_statement_lines",
+  {
+    id: pk(),
+    organizationId: orgId(),
+    bankAccountId: text("bank_account_id").notNull().references(() => bankAccounts.id, { onDelete: "cascade" }),
+    date: timestamp("date", { withTimezone: true }).notNull(),
+    description: text("description"),
+    reference: text("reference"),
+    debit: money("debit").notNull().default("0"),
+    credit: money("credit").notNull().default("0"),
+    isReconciled: boolean("is_reconciled").notNull().default(false),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    index("bank_stmt_lines_account_idx").on(t.organizationId, t.bankAccountId),
+    index("bank_stmt_lines_date_idx").on(t.organizationId, t.date),
+  ],
+);
