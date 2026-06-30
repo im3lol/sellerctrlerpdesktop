@@ -313,6 +313,7 @@ export type DesktopInventoryItemRow = {
 };
 
 export type DesktopInventoryItemDetail = {
+  id: string;
   code: string;
   nameAr: string | null;
   nameEn: string | null;
@@ -2263,6 +2264,7 @@ export async function getDesktopInventoryItem(organizationId: string, code: stri
   });
 
   return {
+    id: item.id,
     code: item.code,
     nameAr: item.nameAr,
     nameEn: item.nameEn,
@@ -2396,6 +2398,175 @@ export async function getDesktopPurchaseOrder(organizationId: string, number: st
       taxAmount: toNumber(line.taxAmount),
       lineTotal: toNumber(line.lineTotal),
     })),
+  };
+}
+
+export type DesktopBusinessPartnerRow = {
+  id: string;
+  code: string;
+  nameAr: string;
+  nameEn: string | null;
+  phone: string | null;
+  email: string | null;
+  taxNumber: string | null;
+  type: "SUPPLIER" | "CUSTOMER";
+  isActive: boolean;
+};
+
+export type DesktopWarehouseRow = {
+  id: string;
+  code: string;
+  nameAr: string;
+  location: string | null;
+  isActive: boolean;
+};
+
+export type DesktopTrialBalanceRow = {
+  accountCode: string;
+  accountName: string;
+  accountType: string;
+  totalDebit: number;
+  totalCredit: number;
+  balance: number;
+  normalBalance: "DEBIT" | "CREDIT";
+};
+
+export type DesktopIncomeStatementSection = {
+  label: string;
+  rows: { accountCode: string; accountName: string; amount: number }[];
+  total: number;
+};
+
+export async function listDesktopBusinessPartners(organizationId: string, type?: "SUPPLIER" | "CUSTOMER") {
+  const { db } = getDesktopDrizzle();
+  const rows = await db
+    .select({
+      id: businessPartners.id,
+      code: businessPartners.code,
+      nameAr: businessPartners.nameAr,
+      nameEn: businessPartners.nameEn,
+      phone: businessPartners.phone,
+      email: businessPartners.email,
+      taxNumber: businessPartners.taxNumber,
+      type: businessPartners.type,
+      isActive: businessPartners.isActive,
+    })
+    .from(businessPartners)
+    .where(
+      type
+        ? sql`${businessPartners.organizationId} = ${organizationId} AND ${businessPartners.type} = ${type}`
+        : eq(businessPartners.organizationId, organizationId),
+    )
+    .orderBy(sql`${businessPartners.code} ASC`);
+
+  return rows.map((row): DesktopBusinessPartnerRow => ({
+    ...row,
+    type: row.type as "SUPPLIER" | "CUSTOMER",
+    isActive: Boolean(row.isActive),
+  }));
+}
+
+export async function getDesktopBusinessPartner(organizationId: string, id: string) {
+  const { db } = getDesktopDrizzle();
+  const [row] = await db
+    .select()
+    .from(businessPartners)
+    .where(sql`${businessPartners.organizationId} = ${organizationId} AND ${businessPartners.id} = ${id}`)
+    .limit(1);
+  if (!row) return null;
+  return {
+    ...row,
+    type: row.type as "SUPPLIER" | "CUSTOMER",
+    isActive: Boolean(row.isActive),
+  };
+}
+
+export async function listDesktopWarehouses(organizationId: string) {
+  const { db } = getDesktopDrizzle();
+  const rows = await db
+    .select({
+      id: warehouses.id,
+      code: warehouses.code,
+      nameAr: warehouses.nameAr,
+      location: warehouses.location,
+      isActive: warehouses.isActive,
+    })
+    .from(warehouses)
+    .where(eq(warehouses.organizationId, organizationId))
+    .orderBy(sql`${warehouses.code} ASC`);
+
+  return rows.map((row): DesktopWarehouseRow => ({ ...row, isActive: Boolean(row.isActive) }));
+}
+
+export async function getDesktopTrialBalance(organizationId: string) {
+  const { db } = getDesktopDrizzle();
+  const rows = await db
+    .select({
+      code: desktopAccounts.code,
+      nameAr: desktopAccounts.nameAr,
+      type: desktopAccounts.type,
+      totalDebit: sql<number>`COALESCE(SUM(${desktopJournalEntryLines.debit}), 0)`,
+      totalCredit: sql<number>`COALESCE(SUM(${desktopJournalEntryLines.credit}), 0)`,
+    })
+    .from(desktopAccounts)
+    .leftJoin(
+      desktopJournalEntryLines,
+      sql`${desktopJournalEntryLines.accountId} = ${desktopAccounts.id}`,
+    )
+    .leftJoin(
+      desktopJournalEntries,
+      sql`${desktopJournalEntries.id} = ${desktopJournalEntryLines.journalEntryId} AND ${desktopJournalEntries.status} = 'POSTED'`,
+    )
+    .where(eq(desktopAccounts.organizationId, organizationId))
+    .groupBy(desktopAccounts.id, desktopAccounts.code, desktopAccounts.nameAr, desktopAccounts.type)
+    .orderBy(sql`${desktopAccounts.code} ASC`);
+
+  const CREDIT_NORMAL = new Set(["LIABILITY", "EQUITY", "REVENUE"]);
+  return rows.map((row): DesktopTrialBalanceRow => {
+    const debit = toNumber(row.totalDebit);
+    const credit = toNumber(row.totalCredit);
+    const normalBalance = CREDIT_NORMAL.has(row.type) ? "CREDIT" : "DEBIT";
+    const balance = normalBalance === "DEBIT" ? debit - credit : credit - debit;
+    return {
+      accountCode: row.code,
+      accountName: row.nameAr,
+      accountType: row.type,
+      totalDebit: debit,
+      totalCredit: credit,
+      balance,
+      normalBalance,
+    };
+  });
+}
+
+export async function getDesktopIncomeStatement(organizationId: string) {
+  const trialBalance = await getDesktopTrialBalance(organizationId);
+  const revenues = trialBalance.filter((r) => r.accountType === "REVENUE");
+  const expenses = trialBalance.filter((r) => r.accountType === "EXPENSE");
+  const totalRevenue = revenues.reduce((sum, r) => sum + r.balance, 0);
+  const totalExpenses = expenses.reduce((sum, r) => sum + r.balance, 0);
+  return {
+    revenues: { label: "الإيرادات", rows: revenues.map((r) => ({ accountCode: r.accountCode, accountName: r.accountName, amount: r.balance })), total: totalRevenue } satisfies DesktopIncomeStatementSection,
+    expenses: { label: "المصروفات", rows: expenses.map((r) => ({ accountCode: r.accountCode, accountName: r.accountName, amount: r.balance })), total: totalExpenses } satisfies DesktopIncomeStatementSection,
+    netIncome: totalRevenue - totalExpenses,
+  };
+}
+
+export async function getDesktopBalanceSheet(organizationId: string) {
+  const trialBalance = await getDesktopTrialBalance(organizationId);
+  const assets = trialBalance.filter((r) => r.accountType === "ASSET");
+  const liabilities = trialBalance.filter((r) => r.accountType === "LIABILITY");
+  const equity = trialBalance.filter((r) => r.accountType === "EQUITY");
+  const netIncome = (await getDesktopIncomeStatement(organizationId)).netIncome;
+  const totalAssets = assets.reduce((sum, r) => sum + r.balance, 0);
+  const totalLiabilities = liabilities.reduce((sum, r) => sum + r.balance, 0);
+  const totalEquity = equity.reduce((sum, r) => sum + r.balance, 0) + netIncome;
+  return {
+    assets: { label: "الأصول", rows: assets.map((r) => ({ accountCode: r.accountCode, accountName: r.accountName, amount: r.balance })), total: totalAssets } satisfies DesktopIncomeStatementSection,
+    liabilities: { label: "الالتزامات", rows: liabilities.map((r) => ({ accountCode: r.accountCode, accountName: r.accountName, amount: r.balance })), total: totalLiabilities } satisfies DesktopIncomeStatementSection,
+    equity: { label: "حقوق الملكية", rows: equity.map((r) => ({ accountCode: r.accountCode, accountName: r.accountName, amount: r.balance })), total: totalEquity } satisfies DesktopIncomeStatementSection,
+    totalLiabilitiesAndEquity: totalLiabilities + totalEquity,
+    netIncome,
   };
 }
 

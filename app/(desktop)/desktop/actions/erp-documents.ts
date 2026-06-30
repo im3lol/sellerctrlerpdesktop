@@ -3,8 +3,9 @@
 import { randomUUID } from "node:crypto";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
+import { sql } from "drizzle-orm";
 import { z } from "zod";
-import { auditLogs, desktopAccounts } from "@/db/desktop-schema";
+import { auditLogs, businessPartners, desktopAccounts, items, itemCodes, warehouses } from "@/db/desktop-schema";
 import { getDesktopDrizzle } from "@/lib/desktop/db";
 import { getDesktopActiveOrganization } from "@/lib/desktop/erp-data";
 import { isDesktopMode } from "@/lib/desktop/runtime";
@@ -2560,5 +2561,248 @@ export async function confirmDesktopDocumentAction(input: { type: "purchase" | "
         ? `/desktop/erp/sales/invoices/${parsed.data.number}`
       : `/desktop/erp/${parsed.data.type === "purchase" ? "purchases" : "sales"}/orders/${parsed.data.number}`,
   );
+  return { ok: true };
+}
+
+// ─── Master data: Items ───────────────────────────────────────────────────────
+
+const itemSchema = z.object({
+  code: z.string().min(1).max(50),
+  nameAr: z.string().min(1).max(200),
+  nameEn: z.string().optional().default(""),
+  sellPrice: z.coerce.number().min(0).default(0),
+  minStock: z.coerce.number().min(0).default(0),
+  maxStock: z.coerce.number().min(0).optional(),
+  description: z.string().optional(),
+  barcodes: z.array(z.string().min(1)).optional().default([]),
+});
+
+export async function createDesktopItemAction(input: unknown): Promise<DesktopDocumentActionState> {
+  const parsed = itemSchema.safeParse(input);
+  if (!parsed.success) return { ok: false, error: "بيانات الصنف غير صحيحة" };
+  const { user, organization } = await requireDesktopContext();
+  const { sqlite, db } = getDesktopDrizzle();
+
+  const exists = sqlite
+    .prepare("SELECT id FROM items WHERE organization_id = ? AND code = ?")
+    .get(organization.id, parsed.data.code) as DbRow | undefined;
+  if (exists) return { ok: false, error: "كود الصنف موجود بالفعل" };
+
+  const id = randomUUID();
+  await db.insert(items).values({
+    id,
+    organizationId: organization.id,
+    code: parsed.data.code,
+    nameAr: parsed.data.nameAr || null,
+    nameEn: parsed.data.nameEn || null,
+    sellPrice: toScaledInteger(parsed.data.sellPrice),
+    minStock: toScaledInteger(parsed.data.minStock),
+    maxStock: parsed.data.maxStock != null ? toScaledInteger(parsed.data.maxStock) : null,
+    description: parsed.data.description || null,
+    isActive: true,
+  });
+
+  for (const barcode of parsed.data.barcodes) {
+    const trimmed = barcode.trim();
+    if (!trimmed) continue;
+    const codeId = randomUUID();
+    await db.insert(itemCodes).values({
+      id: codeId,
+      organizationId: organization.id,
+      itemId: id,
+      code: trimmed,
+      normalizedCode: trimmed.toUpperCase().replace(/\s+/g, ""),
+      codeType: "BARCODE",
+      isPrimary: false,
+    });
+  }
+
+  await db.insert(auditLogs).values({
+    id: randomUUID(),
+    organizationId: organization.id,
+    userId: user.id,
+    action: "CREATE",
+    entityType: "ITEM",
+    entityId: id,
+    entityNumber: parsed.data.code,
+    summary: `تم إنشاء صنف: ${parsed.data.nameAr}`,
+    metadata: { code: parsed.data.code },
+  });
+  revalidatePath("/desktop/erp/inventory/items");
+  return { ok: true };
+}
+
+export async function updateDesktopItemAction(input: unknown): Promise<DesktopDocumentActionState> {
+  const parsed = itemSchema.extend({ id: z.string().uuid() }).safeParse(input);
+  if (!parsed.success) return { ok: false, error: "بيانات الصنف غير صحيحة" };
+  const { user, organization } = await requireDesktopContext();
+  const { sqlite, db } = getDesktopDrizzle();
+
+  const existing = sqlite
+    .prepare("SELECT id FROM items WHERE organization_id = ? AND id = ?")
+    .get(organization.id, parsed.data.id) as DbRow | undefined;
+  if (!existing) return { ok: false, error: "الصنف غير موجود" };
+
+  await db
+    .update(items)
+    .set({
+      nameAr: parsed.data.nameAr || null,
+      nameEn: parsed.data.nameEn || null,
+      sellPrice: toScaledInteger(parsed.data.sellPrice),
+      minStock: toScaledInteger(parsed.data.minStock),
+      maxStock: parsed.data.maxStock != null ? toScaledInteger(parsed.data.maxStock) : null,
+      description: parsed.data.description || null,
+    })
+    .where(sql`${items.id} = ${parsed.data.id} AND ${items.organizationId} = ${organization.id}`);
+
+  await db.insert(auditLogs).values({
+    id: randomUUID(),
+    organizationId: organization.id,
+    userId: user.id,
+    action: "UPDATE",
+    entityType: "ITEM",
+    entityId: parsed.data.id,
+    entityNumber: parsed.data.code,
+    summary: `تم تعديل صنف: ${parsed.data.nameAr}`,
+    metadata: {},
+  });
+  revalidatePath("/desktop/erp/inventory/items");
+  revalidatePath(`/desktop/erp/inventory/items/${parsed.data.code}`);
+  return { ok: true };
+}
+
+// ─── Master data: Business Partners ──────────────────────────────────────────
+
+const partnerSchema = z.object({
+  code: z.string().min(1).max(50),
+  nameAr: z.string().min(1).max(200),
+  nameEn: z.string().optional().default(""),
+  phone: z.string().optional().default(""),
+  email: z.string().optional().default(""),
+  taxNumber: z.string().optional().default(""),
+  type: z.enum(["SUPPLIER", "CUSTOMER"]),
+});
+
+export async function createDesktopPartnerAction(input: unknown): Promise<DesktopDocumentActionState> {
+  const parsed = partnerSchema.safeParse(input);
+  if (!parsed.success) return { ok: false, error: "بيانات الجهة غير صحيحة" };
+  const { user, organization } = await requireDesktopContext();
+  const { sqlite, db } = getDesktopDrizzle();
+
+  const exists = sqlite
+    .prepare("SELECT id FROM business_partners WHERE organization_id = ? AND code = ?")
+    .get(organization.id, parsed.data.code) as DbRow | undefined;
+  if (exists) return { ok: false, error: "كود الجهة موجود بالفعل" };
+
+  const id = randomUUID();
+  await db.insert(businessPartners).values({
+    id,
+    organizationId: organization.id,
+    type: parsed.data.type,
+    code: parsed.data.code,
+    nameAr: parsed.data.nameAr,
+    nameEn: parsed.data.nameEn || null,
+    phone: parsed.data.phone || null,
+    email: parsed.data.email || null,
+    taxNumber: parsed.data.taxNumber || null,
+    isActive: true,
+  });
+
+  await db.insert(auditLogs).values({
+    id: randomUUID(),
+    organizationId: organization.id,
+    userId: user.id,
+    action: "CREATE",
+    entityType: "BUSINESS_PARTNER",
+    entityId: id,
+    entityNumber: parsed.data.code,
+    summary: `تم إنشاء ${parsed.data.type === "SUPPLIER" ? "مورد" : "عميل"}: ${parsed.data.nameAr}`,
+    metadata: { type: parsed.data.type, code: parsed.data.code },
+  });
+  revalidatePath("/desktop/erp/purchases");
+  revalidatePath("/desktop/erp/sales");
+  return { ok: true };
+}
+
+export async function updateDesktopPartnerAction(input: unknown): Promise<DesktopDocumentActionState> {
+  const parsed = partnerSchema.extend({ id: z.string().uuid() }).safeParse(input);
+  if (!parsed.success) return { ok: false, error: "بيانات الجهة غير صحيحة" };
+  const { user, organization } = await requireDesktopContext();
+  const { sqlite, db } = getDesktopDrizzle();
+
+  const existing = sqlite
+    .prepare("SELECT id FROM business_partners WHERE organization_id = ? AND id = ?")
+    .get(organization.id, parsed.data.id) as DbRow | undefined;
+  if (!existing) return { ok: false, error: "الجهة غير موجودة" };
+
+  await db
+    .update(businessPartners)
+    .set({
+      nameAr: parsed.data.nameAr,
+      nameEn: parsed.data.nameEn || null,
+      phone: parsed.data.phone || null,
+      email: parsed.data.email || null,
+      taxNumber: parsed.data.taxNumber || null,
+    })
+    .where(sql`${businessPartners.id} = ${parsed.data.id} AND ${businessPartners.organizationId} = ${organization.id}`);
+
+  await db.insert(auditLogs).values({
+    id: randomUUID(),
+    organizationId: organization.id,
+    userId: user.id,
+    action: "UPDATE",
+    entityType: "BUSINESS_PARTNER",
+    entityId: parsed.data.id,
+    entityNumber: parsed.data.code,
+    summary: `تم تعديل ${parsed.data.type === "SUPPLIER" ? "مورد" : "عميل"}: ${parsed.data.nameAr}`,
+    metadata: {},
+  });
+  revalidatePath("/desktop/erp/purchases");
+  revalidatePath("/desktop/erp/sales");
+  return { ok: true };
+}
+
+// ─── Master data: Warehouses ──────────────────────────────────────────────────
+
+const warehouseSchema = z.object({
+  code: z.string().min(1).max(50),
+  nameAr: z.string().min(1).max(200),
+  location: z.string().optional().default(""),
+});
+
+export async function createDesktopWarehouseAction(input: unknown): Promise<DesktopDocumentActionState> {
+  const parsed = warehouseSchema.safeParse(input);
+  if (!parsed.success) return { ok: false, error: "بيانات المستودع غير صحيحة" };
+  const { user, organization } = await requireDesktopContext();
+  const { sqlite, db } = getDesktopDrizzle();
+
+  const exists = sqlite
+    .prepare("SELECT id FROM warehouses WHERE organization_id = ? AND code = ?")
+    .get(organization.id, parsed.data.code) as DbRow | undefined;
+  if (exists) return { ok: false, error: "كود المستودع موجود بالفعل" };
+
+  const id = randomUUID();
+  await db.insert(warehouses).values({
+    id,
+    organizationId: organization.id,
+    code: parsed.data.code,
+    nameAr: parsed.data.nameAr,
+    location: parsed.data.location || null,
+    isActive: true,
+  });
+
+  await db.insert(auditLogs).values({
+    id: randomUUID(),
+    organizationId: organization.id,
+    userId: user.id,
+    action: "CREATE",
+    entityType: "WAREHOUSE",
+    entityId: id,
+    entityNumber: parsed.data.code,
+    summary: `تم إنشاء مستودع: ${parsed.data.nameAr}`,
+    metadata: { code: parsed.data.code },
+  });
+  revalidatePath("/desktop/erp/inventory/warehouses");
+  revalidatePath("/desktop/erp/inventory");
   return { ok: true };
 }

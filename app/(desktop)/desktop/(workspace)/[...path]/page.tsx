@@ -4,8 +4,10 @@ import { NAV } from "@/components/app-shell/nav-config";
 import { DesktopAccountForm } from "@/components/desktop/erp/desktop-account-form";
 import { DesktopCustomerReceiptForm } from "@/components/desktop/erp/desktop-customer-receipt-form";
 import { DesktopConfirmButton } from "@/components/desktop/erp/desktop-confirm-button";
+import { DesktopItemForm } from "@/components/desktop/erp/desktop-item-form";
 import { DesktopJournalEntryForm } from "@/components/desktop/erp/desktop-journal-entry-form";
 import { DesktopOrderForm } from "@/components/desktop/erp/desktop-order-form";
+import { DesktopPartnerForm } from "@/components/desktop/erp/desktop-partner-form";
 import { DesktopPurchaseInvoiceForm } from "@/components/desktop/erp/desktop-purchase-invoice-form";
 import { DesktopPurchaseReceiptForm } from "@/components/desktop/erp/desktop-purchase-receipt-form";
 import { DesktopPurchaseReturnForm } from "@/components/desktop/erp/desktop-purchase-return-form";
@@ -15,6 +17,7 @@ import { DesktopSalesReturnForm } from "@/components/desktop/erp/desktop-sales-r
 import { DesktopStockAdjustmentForm } from "@/components/desktop/erp/desktop-stock-adjustment-form";
 import { DesktopStockTransferForm } from "@/components/desktop/erp/desktop-stock-transfer-form";
 import { DesktopSupplierPaymentForm } from "@/components/desktop/erp/desktop-supplier-payment-form";
+import { DesktopWarehouseForm } from "@/components/desktop/erp/desktop-warehouse-form";
 import { Icon } from "@/components/icon";
 import { PageHeader } from "@/components/page-header";
 import { Badge } from "@/components/ui/badge";
@@ -24,9 +27,12 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import {
   getDesktopAccountingOverview,
   getDesktopActiveOrganization,
+  getDesktopBalanceSheet,
+  getDesktopBusinessPartner,
   getDesktopCustomerReceipt,
   getDesktopCustomerReceiptDraftData,
   getDesktopErpDraftData,
+  getDesktopIncomeStatement,
   getDesktopInventoryItem,
   getDesktopJournalDraftData,
   getDesktopJournalEntry,
@@ -48,6 +54,8 @@ import {
   getDesktopStockTransfer,
   getDesktopSupplierPayment,
   getDesktopSupplierPaymentDraftData,
+  getDesktopTrialBalance,
+  listDesktopBusinessPartners,
   listDesktopPurchaseInvoices,
   listDesktopPurchaseOrders,
   listDesktopPurchaseReceipts,
@@ -67,6 +75,7 @@ import {
   listDesktopStockAdjustments,
   listDesktopStockTransfers,
   listDesktopSupplierPayments,
+  listDesktopWarehouses,
 } from "@/lib/desktop/erp-data";
 import { getDesktopCurrentUser } from "@/lib/desktop/session";
 import { fromScaledInteger } from "@/lib/desktop/scaled-number";
@@ -1559,7 +1568,7 @@ async function DesktopInventoryItemsPage() {
   return (
     <div className="space-y-6">
       <PageHeader title="الأصناف" description={`${rows.length} صنف محلي داخل قاعدة بيانات الديسكتوب`}>
-        <Badge variant="secondary">Item master</Badge>
+        <Button asChild><Link href="/desktop/erp/inventory/items/new">صنف جديد</Link></Button>
       </PageHeader>
       <div className="grid gap-4 md:grid-cols-3">
         <Card className="p-5"><p className="text-sm text-muted-foreground">الأصناف النشطة</p><p className="text-2xl font-bold">{activeCount}</p></Card>
@@ -1609,6 +1618,7 @@ async function DesktopInventoryItemDetailPage({ code }: { code: string }) {
     <div className="space-y-6">
       <PageHeader title={item.nameAr ?? item.nameEn ?? item.code} description={`الكود الداخلي: ${item.code}`}>
         <Badge variant={item.isActive ? "default" : "secondary"}>{item.isActive ? "نشط" : "متوقف"}</Badge>
+        <Button asChild variant="outline"><Link href={`/desktop/erp/inventory/items/${encodeURIComponent(item.code)}/edit`}>تعديل الصنف</Link></Button>
       </PageHeader>
       <div className="grid gap-6 lg:grid-cols-[280px_1fr]">
         <Card className="p-4">
@@ -2113,6 +2123,344 @@ function DesktopOrderDetailTotals({
   );
 }
 
+// ─── Partners pages ───────────────────────────────────────────────────────────
+
+async function DesktopSuppliersPage() {
+  const organization = await requireDesktopOrg();
+  const partners = await listDesktopBusinessPartners(organization.id, "SUPPLIER");
+  return (
+    <div className="space-y-6">
+      <PageHeader title="الموردون" description={`${partners.length} مورد مسجّل في قاعدة البيانات المحلية`}>
+        <Button asChild><Link href="/desktop/erp/purchases/suppliers/new">مورد جديد</Link></Button>
+      </PageHeader>
+      <Card className="overflow-hidden p-0">
+        <Table>
+          <TableHeader>
+            <TableRow>
+              <TableHead className="text-start">الكود</TableHead>
+              <TableHead className="text-start">الاسم</TableHead>
+              <TableHead className="text-start">الهاتف</TableHead>
+              <TableHead className="text-start">البريد</TableHead>
+              <TableHead className="text-start">الرقم الضريبي</TableHead>
+              <TableHead className="text-start">الحالة</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {partners.map((partner) => (
+              <TableRow key={partner.id}>
+                <TableCell className="font-mono text-xs"><Link className="text-primary" href={`/desktop/erp/purchases/suppliers/${partner.id}`}>{partner.code}</Link></TableCell>
+                <TableCell className="font-medium"><Link className="hover:underline" href={`/desktop/erp/purchases/suppliers/${partner.id}`}>{partner.nameAr}</Link></TableCell>
+                <TableCell>{partner.phone ?? "—"}</TableCell>
+                <TableCell dir="ltr">{partner.email ?? "—"}</TableCell>
+                <TableCell dir="ltr">{partner.taxNumber ?? "—"}</TableCell>
+                <TableCell><Badge variant={partner.isActive ? "default" : "secondary"}>{partner.isActive ? "نشط" : "غير نشط"}</Badge></TableCell>
+              </TableRow>
+            ))}
+            {!partners.length && <TableRow><TableCell colSpan={6} className="py-8 text-center text-muted-foreground">لا يوجد موردون بعد — أضف أول مورد</TableCell></TableRow>}
+          </TableBody>
+        </Table>
+      </Card>
+    </div>
+  );
+}
+
+async function DesktopNewSupplierPage() {
+  return (
+    <div className="space-y-6">
+      <PageHeader title="مورد جديد" description="إضافة مورد جديد إلى قاعدة البيانات المحلية" />
+      <DesktopPartnerForm mode="create" partnerType="SUPPLIER" />
+    </div>
+  );
+}
+
+async function DesktopSupplierDetailPage({ id }: { id: string }) {
+  const organization = await requireDesktopOrg();
+  const partner = await getDesktopBusinessPartner(organization.id, id);
+  if (!partner) return <div className="p-8 text-center text-muted-foreground">المورد غير موجود</div>;
+  return (
+    <div className="space-y-6">
+      <PageHeader title={partner.nameAr} description={`مورد • ${partner.code}`}>
+        <Badge variant="secondary" className="gap-2"><Icon name="HardDrive" className="size-4" />محلي</Badge>
+      </PageHeader>
+      <DesktopPartnerForm mode="edit" partnerType="SUPPLIER" initial={partner} />
+    </div>
+  );
+}
+
+async function DesktopCustomersPage() {
+  const organization = await requireDesktopOrg();
+  const partners = await listDesktopBusinessPartners(organization.id, "CUSTOMER");
+  return (
+    <div className="space-y-6">
+      <PageHeader title="العملاء" description={`${partners.length} عميل مسجّل في قاعدة البيانات المحلية`}>
+        <Button asChild><Link href="/desktop/erp/sales/customers/new">عميل جديد</Link></Button>
+      </PageHeader>
+      <Card className="overflow-hidden p-0">
+        <Table>
+          <TableHeader>
+            <TableRow>
+              <TableHead className="text-start">الكود</TableHead>
+              <TableHead className="text-start">الاسم</TableHead>
+              <TableHead className="text-start">الهاتف</TableHead>
+              <TableHead className="text-start">البريد</TableHead>
+              <TableHead className="text-start">الرقم الضريبي</TableHead>
+              <TableHead className="text-start">الحالة</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {partners.map((partner) => (
+              <TableRow key={partner.id}>
+                <TableCell className="font-mono text-xs"><Link className="text-primary" href={`/desktop/erp/sales/customers/${partner.id}`}>{partner.code}</Link></TableCell>
+                <TableCell className="font-medium"><Link className="hover:underline" href={`/desktop/erp/sales/customers/${partner.id}`}>{partner.nameAr}</Link></TableCell>
+                <TableCell>{partner.phone ?? "—"}</TableCell>
+                <TableCell dir="ltr">{partner.email ?? "—"}</TableCell>
+                <TableCell dir="ltr">{partner.taxNumber ?? "—"}</TableCell>
+                <TableCell><Badge variant={partner.isActive ? "default" : "secondary"}>{partner.isActive ? "نشط" : "غير نشط"}</Badge></TableCell>
+              </TableRow>
+            ))}
+            {!partners.length && <TableRow><TableCell colSpan={6} className="py-8 text-center text-muted-foreground">لا يوجد عملاء بعد — أضف أول عميل</TableCell></TableRow>}
+          </TableBody>
+        </Table>
+      </Card>
+    </div>
+  );
+}
+
+async function DesktopNewCustomerPage() {
+  return (
+    <div className="space-y-6">
+      <PageHeader title="عميل جديد" description="إضافة عميل جديد إلى قاعدة البيانات المحلية" />
+      <DesktopPartnerForm mode="create" partnerType="CUSTOMER" />
+    </div>
+  );
+}
+
+async function DesktopCustomerDetailPage({ id }: { id: string }) {
+  const organization = await requireDesktopOrg();
+  const partner = await getDesktopBusinessPartner(organization.id, id);
+  if (!partner) return <div className="p-8 text-center text-muted-foreground">العميل غير موجود</div>;
+  return (
+    <div className="space-y-6">
+      <PageHeader title={partner.nameAr} description={`عميل • ${partner.code}`}>
+        <Badge variant="secondary" className="gap-2"><Icon name="HardDrive" className="size-4" />محلي</Badge>
+      </PageHeader>
+      <DesktopPartnerForm mode="edit" partnerType="CUSTOMER" initial={partner} />
+    </div>
+  );
+}
+
+// ─── Items create/edit pages ─────────────────────────────────────────────────
+
+async function DesktopItemCreatePage() {
+  return (
+    <div className="space-y-6">
+      <PageHeader title="صنف جديد" description="إضافة صنف جديد إلى قاعدة البيانات المحلية" />
+      <DesktopItemForm mode="create" />
+    </div>
+  );
+}
+
+async function DesktopItemEditPage({ code }: { code: string }) {
+  const organization = await requireDesktopOrg();
+  const item = await getDesktopInventoryItem(organization.id, code);
+  if (!item) return <div className="p-8 text-center text-muted-foreground">الصنف غير موجود</div>;
+  const initial = {
+    id: item.id,
+    code: item.code,
+    nameAr: item.nameAr,
+    nameEn: item.nameEn,
+    sellPrice: item.sellPrice,
+    minStock: item.minStock,
+    maxStock: item.maxStock,
+    description: item.description,
+    codes: item.codes,
+  };
+  return (
+    <div className="space-y-6">
+      <PageHeader title={`تعديل: ${item.nameAr ?? item.code}`} description={`صنف • ${item.code}`} />
+      <DesktopItemForm mode="edit" initial={initial} />
+    </div>
+  );
+}
+
+// ─── Warehouses pages ────────────────────────────────────────────────────────
+
+async function DesktopWarehousesPage() {
+  const organization = await requireDesktopOrg();
+  const warehouseList = await listDesktopWarehouses(organization.id);
+  return (
+    <div className="space-y-6">
+      <PageHeader title="المستودعات" description={`${warehouseList.length} مستودع مسجّل`}>
+        <Button asChild><Link href="/desktop/erp/inventory/warehouses/new">مستودع جديد</Link></Button>
+      </PageHeader>
+      <DesktopWarehouseForm />
+      <Card className="overflow-hidden p-0">
+        <Table>
+          <TableHeader>
+            <TableRow>
+              <TableHead className="text-start">الكود</TableHead>
+              <TableHead className="text-start">الاسم</TableHead>
+              <TableHead className="text-start">الموقع</TableHead>
+              <TableHead className="text-start">الحالة</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {warehouseList.map((wh) => (
+              <TableRow key={wh.id}>
+                <TableCell className="font-mono text-xs">{wh.code}</TableCell>
+                <TableCell className="font-medium">{wh.nameAr}</TableCell>
+                <TableCell>{wh.location ?? "—"}</TableCell>
+                <TableCell><Badge variant={wh.isActive ? "default" : "secondary"}>{wh.isActive ? "نشط" : "غير نشط"}</Badge></TableCell>
+              </TableRow>
+            ))}
+            {!warehouseList.length && <TableRow><TableCell colSpan={4} className="py-8 text-center text-muted-foreground">لا يوجد مستودعات بعد</TableCell></TableRow>}
+          </TableBody>
+        </Table>
+      </Card>
+    </div>
+  );
+}
+
+// ─── Financial reports ───────────────────────────────────────────────────────
+
+async function DesktopTrialBalancePage() {
+  const organization = await requireDesktopOrg();
+  const rows = await getDesktopTrialBalance(organization.id);
+  const totalDebit = rows.reduce((s, r) => s + r.totalDebit, 0);
+  const totalCredit = rows.reduce((s, r) => s + r.totalCredit, 0);
+  const TYPE_LABELS: Record<string, string> = { ASSET: "أصل", LIABILITY: "التزام", EQUITY: "حقوق ملكية", REVENUE: "إيراد", EXPENSE: "مصروف" };
+  return (
+    <div className="space-y-6">
+      <PageHeader title="ميزان المراجعة" description="أرصدة الحسابات من القيود اليومية المرحّلة" />
+      <Card className="overflow-hidden p-0">
+        <Table>
+          <TableHeader>
+            <TableRow>
+              <TableHead className="text-start">الكود</TableHead>
+              <TableHead className="text-start">اسم الحساب</TableHead>
+              <TableHead className="text-start">النوع</TableHead>
+              <TableHead className="text-start">إجمالي المدين</TableHead>
+              <TableHead className="text-start">إجمالي الدائن</TableHead>
+              <TableHead className="text-start">الرصيد</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {rows.map((row) => (
+              <TableRow key={row.accountCode}>
+                <TableCell className="font-mono text-xs">{row.accountCode}</TableCell>
+                <TableCell>{row.accountName}</TableCell>
+                <TableCell><Badge variant="secondary">{TYPE_LABELS[row.accountType] ?? row.accountType}</Badge></TableCell>
+                <TableCell>{displayMoney(row.totalDebit)}</TableCell>
+                <TableCell>{displayMoney(row.totalCredit)}</TableCell>
+                <TableCell className={row.balance < 0 ? "text-destructive" : ""}>{displayMoney(row.balance)}</TableCell>
+              </TableRow>
+            ))}
+            {!rows.length && <TableRow><TableCell colSpan={6} className="py-8 text-center text-muted-foreground">لا توجد قيود مرحّلة بعد</TableCell></TableRow>}
+          </TableBody>
+        </Table>
+      </Card>
+      {rows.length > 0 && (
+        <Card className="ms-auto max-w-md p-5 text-sm">
+          <div className="flex justify-between"><span>إجمالي المدين</span><strong>{displayMoney(totalDebit)}</strong></div>
+          <div className="flex justify-between"><span>إجمالي الدائن</span><strong>{displayMoney(totalCredit)}</strong></div>
+          <div className={`mt-3 flex justify-between border-t pt-3 text-base ${Math.abs(totalDebit - totalCredit) < 0.01 ? "text-emerald-600" : "text-destructive"}`}>
+            <span>الفرق</span><strong>{displayMoney(Math.abs(totalDebit - totalCredit))}</strong>
+          </div>
+        </Card>
+      )}
+    </div>
+  );
+}
+
+async function DesktopIncomeStatementPage() {
+  const organization = await requireDesktopOrg();
+  const report = await getDesktopIncomeStatement(organization.id);
+  return (
+    <div className="space-y-6">
+      <PageHeader title="قائمة الدخل" description="الإيرادات والمصروفات من القيود اليومية المرحّلة" />
+      {[report.revenues, report.expenses].map((section) => (
+        <Card key={section.label} className="overflow-hidden p-0">
+          <div className="border-b p-4 font-semibold">{section.label}</div>
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead className="text-start">الكود</TableHead>
+                <TableHead className="text-start">اسم الحساب</TableHead>
+                <TableHead className="text-start">المبلغ</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {section.rows.map((row) => (
+                <TableRow key={row.accountCode}>
+                  <TableCell className="font-mono text-xs">{row.accountCode}</TableCell>
+                  <TableCell>{row.accountName}</TableCell>
+                  <TableCell>{displayMoney(row.amount)}</TableCell>
+                </TableRow>
+              ))}
+              {!section.rows.length && <TableRow><TableCell colSpan={3} className="py-4 text-center text-muted-foreground">لا توجد بيانات</TableCell></TableRow>}
+            </TableBody>
+          </Table>
+          <div className="flex justify-between border-t p-4 font-semibold">
+            <span>الإجمالي</span><span>{displayMoney(section.total)}</span>
+          </div>
+        </Card>
+      ))}
+      <Card className="ms-auto max-w-md p-5">
+        <div className="flex justify-between border-t pt-3 text-base font-bold">
+          <span>صافي الدخل / (الخسارة)</span>
+          <span className={report.netIncome >= 0 ? "text-emerald-600" : "text-destructive"}>{displayMoney(report.netIncome)}</span>
+        </div>
+      </Card>
+    </div>
+  );
+}
+
+async function DesktopBalanceSheetPage() {
+  const organization = await requireDesktopOrg();
+  const report = await getDesktopBalanceSheet(organization.id);
+  const isBalanced = Math.abs(report.assets.total - report.totalLiabilitiesAndEquity) < 0.01;
+  return (
+    <div className="space-y-6">
+      <PageHeader title="الميزانية العمومية" description="أصول وخصوم وحقوق ملكية من القيود اليومية المرحّلة" />
+      {[report.assets, report.liabilities, report.equity].map((section) => (
+        <Card key={section.label} className="overflow-hidden p-0">
+          <div className="border-b p-4 font-semibold">{section.label}</div>
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead className="text-start">الكود</TableHead>
+                <TableHead className="text-start">اسم الحساب</TableHead>
+                <TableHead className="text-start">المبلغ</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {section.rows.map((row) => (
+                <TableRow key={row.accountCode}>
+                  <TableCell className="font-mono text-xs">{row.accountCode}</TableCell>
+                  <TableCell>{row.accountName}</TableCell>
+                  <TableCell>{displayMoney(row.amount)}</TableCell>
+                </TableRow>
+              ))}
+              {!section.rows.length && <TableRow><TableCell colSpan={3} className="py-4 text-center text-muted-foreground">لا توجد بيانات</TableCell></TableRow>}
+            </TableBody>
+          </Table>
+          <div className="flex justify-between border-t p-4 font-semibold">
+            <span>الإجمالي</span><span>{displayMoney(section.total)}</span>
+          </div>
+        </Card>
+      ))}
+      <Card className="ms-auto max-w-md p-5 text-sm space-y-2">
+        <div className="flex justify-between"><span>إجمالي الأصول</span><strong>{displayMoney(report.assets.total)}</strong></div>
+        <div className="flex justify-between"><span>الالتزامات + حقوق الملكية</span><strong>{displayMoney(report.totalLiabilitiesAndEquity)}</strong></div>
+        <div className={`flex justify-between border-t pt-3 text-base font-bold ${isBalanced ? "text-emerald-600" : "text-destructive"}`}>
+          <span>{isBalanced ? "الميزانية متوازنة ✓" : "⚠ الميزانية غير متوازنة"}</span>
+          <span>{isBalanced ? "" : displayMoney(Math.abs(report.assets.total - report.totalLiabilitiesAndEquity))}</span>
+        </div>
+      </Card>
+    </div>
+  );
+}
+
 export default async function DesktopModulePage({ params }: { params: Promise<{ path: string[] }> }) {
   await connection();
   const { path } = await params;
@@ -2122,15 +2470,18 @@ export default async function DesktopModulePage({ params }: { params: Promise<{ 
   if (originalPath === "/erp/purchases/invoices/new") return <DesktopPurchaseInvoiceNewPage />;
   if (originalPath === "/erp/purchases/payments/new") return <DesktopSupplierPaymentNewPage />;
   if (originalPath === "/erp/purchases/returns/new") return <DesktopPurchaseReturnNewPage />;
+  if (originalPath === "/erp/purchases/suppliers/new") return <DesktopNewSupplierPage />;
   if (originalPath === "/erp/sales/orders/new") return <DesktopSalesOrderNewPage />;
   if (originalPath === "/erp/sales/deliveries/new") return <DesktopSalesDeliveryNewPage />;
   if (originalPath === "/erp/sales/invoices/new") return <DesktopSalesInvoiceNewPage />;
   if (originalPath === "/erp/sales/returns/new") return <DesktopSalesReturnNewPage />;
   if (originalPath === "/erp/sales/receipts/new") return <DesktopCustomerReceiptNewPage />;
+  if (originalPath === "/erp/sales/customers/new") return <DesktopNewCustomerPage />;
   if (originalPath === "/erp/inventory/transfers/new") return <DesktopStockTransferNewPage />;
   if (originalPath === "/erp/inventory/adjustments/new") return <DesktopStockAdjustmentNewPage />;
+  if (originalPath === "/erp/inventory/items/new") return <DesktopItemCreatePage />;
   if (originalPath === "/erp/accounting/journal/new") return <DesktopJournalEntryNewPage />;
-  if (originalPath === "/erp/purchases") return <DesktopPurchasesDashboardPage />;
+  if (originalPath === "/erp/purchases") return <DesktopSuppliersPage />;
   if (originalPath === "/erp/purchases/orders") return <DesktopPurchaseOrdersPage />;
   if (originalPath === "/erp/purchases/receipts") return <DesktopPurchaseReceiptsPage />;
   if (originalPath === "/erp/purchases/invoices") return <DesktopPurchaseInvoicesPage />;
@@ -2143,16 +2494,20 @@ export default async function DesktopModulePage({ params }: { params: Promise<{ 
   if (originalPath === "/erp/inventory/adjustments") return <DesktopStockAdjustmentsPage />;
   if (originalPath === "/erp/inventory/reorder") return <DesktopInventoryReorderPage />;
   if (originalPath === "/erp/inventory/items") return <DesktopInventoryItemsPage />;
+  if (originalPath === "/erp/inventory/warehouses") return <DesktopWarehousesPage />;
   if (originalPath === "/erp/accounting") return <DesktopAccountingDashboardPage />;
   if (originalPath === "/erp/accounting/chart") return <DesktopChartAccountsPage />;
   if (originalPath === "/erp/accounting/journal") return <DesktopJournalEntriesPage />;
   if (originalPath === "/erp/accounting/ledger") return <DesktopAccountingLedgerPage />;
-  if (originalPath === "/erp/sales") return <DesktopSalesDashboardPage />;
+  if (originalPath === "/erp/sales") return <DesktopCustomersPage />;
   if (originalPath === "/erp/sales/orders") return <DesktopSalesOrdersPage />;
   if (originalPath === "/erp/sales/deliveries") return <DesktopSalesDeliveriesPage />;
   if (originalPath === "/erp/sales/invoices") return <DesktopSalesInvoicesPage />;
   if (originalPath === "/erp/sales/returns") return <DesktopSalesReturnsPage />;
   if (originalPath === "/erp/sales/receipts") return <DesktopCustomerReceiptsPage />;
+  if (originalPath === "/erp/reports") return <DesktopTrialBalancePage />;
+  if (originalPath === "/erp/reports/income-statement") return <DesktopIncomeStatementPage />;
+  if (originalPath === "/erp/reports/balance-sheet") return <DesktopBalanceSheetPage />;
   if (path.length === 4 && path[0] === "erp" && path[1] === "purchases" && path[2] === "orders") {
     return <DesktopPurchaseOrderDetailPage number={path[3]} />;
   }
@@ -2192,8 +2547,17 @@ export default async function DesktopModulePage({ params }: { params: Promise<{ 
   if (path.length === 4 && path[0] === "erp" && path[1] === "inventory" && path[2] === "adjustments") {
     return <DesktopStockAdjustmentDetailPage number={path[3]} />;
   }
-  if (path.length === 4 && path[0] === "erp" && path[1] === "inventory" && path[2] === "items") {
+  if (path.length === 4 && path[0] === "erp" && path[1] === "inventory" && path[2] === "items" && path[3] !== "new") {
     return <DesktopInventoryItemDetailPage code={path[3]} />;
+  }
+  if (path.length === 5 && path[0] === "erp" && path[1] === "inventory" && path[2] === "items" && path[4] === "edit") {
+    return <DesktopItemEditPage code={path[3]} />;
+  }
+  if (path.length === 4 && path[0] === "erp" && path[1] === "purchases" && path[2] === "suppliers") {
+    return <DesktopSupplierDetailPage id={path[3]} />;
+  }
+  if (path.length === 4 && path[0] === "erp" && path[1] === "sales" && path[2] === "customers") {
+    return <DesktopCustomerDetailPage id={path[3]} />;
   }
   const section = NAV.find(
     (candidate) =>
