@@ -1,3 +1,5 @@
+export const dynamic = "force-dynamic";
+
 import Link from "next/link";
 import { sql } from "drizzle-orm";
 import { connection } from "next/server";

@@ -43,6 +43,10 @@ const BUILD_ENV = (() => {
     DATABASE_URL: process.env.DATABASE_URL || "postgres://build:build@localhost:5432/build",
     // Marks this as a desktop build so desktop-specific code paths are taken.
     SELLERCTRL_DESKTOP: "1",
+    // Provide a valid-looking path so requireDesktopDataDir() doesn't throw if
+    // any page is still reached during the static generation pass.
+    SELLERCTRL_DESKTOP_DATA_DIR: process.env.SELLERCTRL_DESKTOP_DATA_DIR || path.join(root, ".build-tmp"),
+    SELLERCTRL_DESKTOP_DB_PATH: process.env.SELLERCTRL_DESKTOP_DB_PATH || path.join(root, ".build-tmp", "build.db"),
     NEXT_TELEMETRY_DISABLED: "1",
     NODE_ENV: "production",
     // TypeScript checker and Turbopack need >2 GB heap on this codebase.
