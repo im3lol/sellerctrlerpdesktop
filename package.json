@@ -1,6 +1,8 @@
 {
   "name": "sellerctrl-workspace-os",
   "version": "0.1.0",
+  "description": "SellerCtrl Desktop — offline ERP for Windows",
+  "author": "SellerCtrl",
   "private": true,
   "main": "desktop/main.cjs",
   "scripts": {
