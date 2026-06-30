@@ -45,6 +45,8 @@ const BUILD_ENV = (() => {
     SELLERCTRL_DESKTOP: "1",
     NEXT_TELEMETRY_DISABLED: "1",
     NODE_ENV: "production",
+    // TypeScript checker and Turbopack need >2 GB heap on this codebase.
+    NODE_OPTIONS: "--max-old-space-size=8192",
   };
 })();
 
