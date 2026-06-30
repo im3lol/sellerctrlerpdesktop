@@ -24,9 +24,33 @@ const standalone = path.join(root, ".next", "standalone");
 const nextStatic = path.join(root, ".next", "static");
 const publicDir = path.join(root, "public");
 
-function run(cmd, label) {
+// Stub env vars required at Next.js build time.
+// These are NEVER used at runtime — the actual values are generated/injected
+// by main.cjs (AUTH_SECRET) or blocked entirely (DATABASE_URL in desktop mode).
+const BUILD_ENV = (() => {
+  const env = { ...process.env };
+  // Never let a caller's VERCEL flag suppress standalone output.
+  delete env.VERCEL;
+  // Never let a caller's NEXT_PRIVATE_STANDALONE_CONFIG override ours.
+  delete env.NEXT_PRIVATE_STANDALONE_CONFIG;
+  return {
+    ...env,
+    // Prevents next-auth from throwing "AUTH_SECRET is not set" during build.
+    AUTH_SECRET: process.env.AUTH_SECRET || "build-time-placeholder-not-used-at-runtime",
+    AUTH_URL: "http://localhost:3000",
+    AUTH_TRUST_HOST: "true",
+    // Prevents pg / drizzle from failing if they try to validate the URL at import.
+    DATABASE_URL: process.env.DATABASE_URL || "postgres://build:build@localhost:5432/build",
+    // Marks this as a desktop build so desktop-specific code paths are taken.
+    SELLERCTRL_DESKTOP: "1",
+    NEXT_TELEMETRY_DISABLED: "1",
+    NODE_ENV: "production",
+  };
+})();
+
+function run(cmd, label, env = BUILD_ENV) {
   console.log(`\n▶ ${label}`);
-  execSync(cmd, { cwd: root, stdio: "inherit", shell: true });
+  execSync(cmd, { cwd: root, stdio: "inherit", shell: true, env });
 }
 
 function copyDir(src, dest) {
@@ -53,9 +77,11 @@ copyDir(nextStatic, path.join(standalone, ".next", "static"));
 copyDir(publicDir, path.join(standalone, "public"));
 
 // ── Step 4: electron-builder ─────────────────────────────────────────────────
+// Use process.env here (not BUILD_ENV) so electron-builder sees the real system env.
 run(
   `npx electron-builder --win --config electron-builder.json5`,
   "Packaging with electron-builder",
+  process.env,
 );
 
 // ── Done ──────────────────────────────────────────────────────────────────────

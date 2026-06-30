@@ -62,7 +62,6 @@
     "createStartMenuShortcut": true,
     "shortcutName": "SellerCtrl",
     "uninstallDisplayName": "SellerCtrl",
-    "installerLanguages": ["ar", "en_US"],
     "language": "1025"
   },
 
