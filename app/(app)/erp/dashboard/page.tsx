@@ -1,19 +1,7 @@
-import { requireErpModule } from "@/lib/erp/org";
-import { ErpModulePlaceholder } from "@/components/erp/module-placeholder";
+import { redirect } from "next/navigation";
 
-export default async function ErpDashboardPage() {
-  await requireErpModule("reports.view");
-  return (
-    <ErpModulePlaceholder
-      icon="LayoutDashboard"
-      title="لوحة ERP"
-      description="نظرة شاملة على المالية والمخزون والمبيعات والمشتريات."
-      features={[
-        "مؤشرات مالية فورية",
-        "أرصدة المخزون والمستودعات",
-        "ملخص المبيعات والمشتريات",
-        "تنبيهات الفترات المحاسبية",
-      ]}
-    />
-  );
+// The system has ONE unified dashboard at /dashboard (ERP overview + ops in a
+// single board). This route is kept only to redirect old links there.
+export default function ErpDashboardRedirect() {
+  redirect("/dashboard");
 }

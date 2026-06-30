@@ -10,6 +10,7 @@ import { ErpPageHeader } from "@/components/erp/page-header";
 import { SalesInvoiceDetailActions } from "@/components/erp/sales-invoice-detail-actions";
 import { Field, LinkedDocsCard, DocAuditCard, UUID_RE, type DocLink } from "@/components/erp/document-detail";
 import { getDocumentAudit } from "@/lib/erp/audit";
+import { AttachmentsCard } from "@/components/erp/attachments-card";
 
 const fmt = (v: string | number | null) => Number(v ?? 0).toLocaleString("ar-EG-u-nu-latn", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const qty = (v: string | number | null) => Number(v ?? 0).toLocaleString("ar-EG-u-nu-latn", { maximumFractionDigits: 3 });
@@ -39,7 +40,7 @@ export default async function SalesInvoiceDetailPage({ params }: { params: Promi
   if (!inv) notFound();
 
   const [cust] = inv.customerId
-    ? await db.select({ code: customers.code, name: customers.nameAr }).from(customers).where(eq(customers.id, inv.customerId)).limit(1)
+    ? await db.select({ code: customers.code, name: customers.nameAr, phone: customers.phone, email: customers.email }).from(customers).where(eq(customers.id, inv.customerId)).limit(1)
     : [undefined];
 
   const lines = await db
@@ -69,7 +70,7 @@ export default async function SalesInvoiceDetailPage({ params }: { params: Promi
         title={`فاتورة بيع ${inv.number}`}
         subtitle={cust ? `${cust.code} — ${cust.name}` : "فاتورة بيع"}
         backHref="/erp/sales/invoices"
-        action={<SalesInvoiceDetailActions id={inv.id} number={inv.number} status={inv.status} canPost={canPost} canManage={canManage} />}
+        action={<SalesInvoiceDetailActions id={inv.id} number={inv.number} status={inv.status} canPost={canPost} canManage={canManage} totalAmount={String(inv.totalAmount)} customerPhone={cust?.phone ?? null} customerEmail={cust?.email ?? null} />}
       />
 
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
@@ -117,6 +118,7 @@ export default async function SalesInvoiceDetailPage({ params }: { params: Promi
         </CardContent>
       </Card>
 
+      <AttachmentsCard entityType="SALES_INVOICE" entityId={inv.id} canManage={canManage} />
       <LinkedDocsCard links={linked} />
       <DocAuditCard rows={audit} />
     </div>

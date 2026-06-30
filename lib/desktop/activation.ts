@@ -127,22 +127,27 @@ export async function saveOfflineActivation(modules: string[]): Promise<void> {
 }
 
 async function tryHeartbeat(): Promise<void> {
+  const serverUrl = await getMeta(KEY_SERVER_URL);
+  const token = await getMeta(KEY_LICENSE_TOKEN);
+  if (!serverUrl || !token) return;
+
+  let result: Awaited<ReturnType<typeof validateOnline>>;
   try {
-    const serverUrl = await getMeta(KEY_SERVER_URL);
-    const token = await getMeta(KEY_LICENSE_TOKEN);
-    if (!serverUrl || !token) return;
-    const result = await validateOnline(serverUrl, token);
-    if (result.ok) {
-      await saveOnlineActivation(serverUrl, token, result.modules, result.expiresAt);
-    } else {
-      // Check grace period
-      const lastOnline = await getMeta(KEY_LAST_ONLINE);
-      if (!lastOnline || Date.now() - new Date(lastOnline).getTime() > OFFLINE_GRACE_MS) {
-        await setMeta(KEY_ACTIVATED, "0");
-      }
-    }
+    result = await validateOnline(serverUrl, token);
   } catch {
-    // Network error — grace period remains
+    // Pure network failure (server unreachable) — apply grace period only
+    const lastOnline = await getMeta(KEY_LAST_ONLINE);
+    if (!lastOnline || Date.now() - new Date(lastOnline).getTime() > OFFLINE_GRACE_MS) {
+      await setMeta(KEY_ACTIVATED, "0");
+    }
+    return;
+  }
+
+  if (result.ok) {
+    await saveOnlineActivation(serverUrl, token, result.modules, result.expiresAt);
+  } else {
+    // Server explicitly rejected (revoked / expired / invalid) — lock immediately, no grace
+    await setMeta(KEY_ACTIVATED, "0");
   }
 }
 

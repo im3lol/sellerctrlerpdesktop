@@ -32,6 +32,7 @@ const dataPathError =
     ? new Error("Desktop data directory must be outside the application source directory")
     : null;
 let localNextUrl = null;
+let localNextBaseUrl = null;
 let nextProcess = null;
 let isQuitting = false;
 
@@ -189,6 +190,7 @@ async function startLocalNextServer() {
   nextProcess.once("error", (error) => console.error(`[desktop-next] process error: ${error.message}`));
   await waitForNextServer(baseUrl);
   localNextUrl = `${baseUrl}/desktop`;
+  localNextBaseUrl = baseUrl;
   console.log(`[desktop-next] ready on private loopback port ${port}`);
 }
 
@@ -236,6 +238,14 @@ function verifyLocalDatabase() {
   } finally {
     local.close();
   }
+}
+
+function scheduleHeartbeat() {
+  if (!localNextBaseUrl) return;
+  const url = `${localNextBaseUrl}/api/desktop/heartbeat`;
+  const ping = () => fetch(url, { method: "POST", signal: AbortSignal.timeout(15_000) }).catch(() => {});
+  ping();
+  setInterval(ping, 12 * 60 * 60 * 1_000);
 }
 
 function createMainWindow() {
@@ -378,6 +388,7 @@ if (hasSingleInstanceLock) {
       ensureLocalDataDirectories();
       verifyLocalDatabase();
       if (shouldStartNext) await startLocalNextServer();
+      if (shouldStartNext) scheduleHeartbeat();
       Menu.setApplicationMenu(null);
       createMainWindow();
 

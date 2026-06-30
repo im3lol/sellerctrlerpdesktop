@@ -1,12 +1,13 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
-import { and, eq, inArray, sql } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { z } from "zod";
 import { db } from "@/lib/db";
 import { nextDocumentNumber } from "@/lib/erp/sequence";
-import { purchaseReturns, purchaseReturnLines, purchaseInvoices, purchaseInvoiceLines, suppliers, accounts, journalEntries, stockMovements, purchaseReceipts, purchaseReceiptLines, purchaseOrderLines } from "@/db/schema";
+import { purchaseReturns, purchaseReturnLines, purchaseInvoices, purchaseInvoiceLines, suppliers, journalEntries, stockMovements, stockMovementBatches, purchaseReceipts, purchaseReceiptLines, purchaseOrderLines } from "@/db/schema";
 import { authorizeErp, type ActionState } from "@/lib/erp/action-auth";
+import { resolveAccountIds } from "@/lib/erp/accounting-config";
 import { postEntry, reverseEntry } from "@/lib/erp/posting";
 import { postStockMovement } from "@/lib/erp/inventory";
 import { recordAudit, tryRecordAudit } from "@/lib/erp/audit";
@@ -119,9 +120,7 @@ export async function confirmPurchaseReturnAction(id: string): Promise<ActionSta
       .from(purchaseReturnLines).where(eq(purchaseReturnLines.purchaseReturnId, id));
     if (rLines.length === 0) return { error: "لا توجد بنود في المرتجع" };
     const net = round2(rLines.reduce((s, l) => s + Number(l.quantity) * Number(l.unitPrice), 0));
-    const accs = await db.select({ code: accounts.code, id: accounts.id }).from(accounts)
-      .where(and(eq(accounts.organizationId, auth.orgId), inArray(accounts.code, ["1104", "2103"])));
-    const A = Object.fromEntries(accs.map((a) => [a.code, a.id]));
+    const A = await resolveAccountIds(auth.orgId, ["1104", "2103", "4201", "5301", "5302"]);
     if (!A["1104"] || !A["2103"]) return { error: "حسابات الترحيل غير مكتملة." };
     const poLines = grn.purchaseOrderId
       ? await db.select({ id: purchaseOrderLines.id, itemId: purchaseOrderLines.itemId }).from(purchaseOrderLines).where(eq(purchaseOrderLines.purchaseOrderId, grn.purchaseOrderId))
@@ -130,16 +129,25 @@ export async function confirmPurchaseReturnAction(id: string): Promise<ActionSta
     const d = ret.date instanceof Date ? ret.date : new Date(ret.date);
     try {
       await db.transaction(async (tx) => {
+        // FIFO lot costing: stock leaves at batch cost; the price↔cost gap is a variance.
+        let cost = 0;
         for (const l of rLines) {
           const q = Number(l.quantity);
-          await postStockMovement(tx, { orgId: auth.orgId, itemId: l.itemId, warehouseId: grn.warehouseId, type: "OUT", quantity: q, unitCost: Number(l.unitPrice), date: d, referenceType: "PURCHASE_RETURN", referenceId: ret.id, reason: `مرتجع إذن استلام ${grn.number}` });
+          const r = await postStockMovement(tx, { orgId: auth.orgId, itemId: l.itemId, warehouseId: grn.warehouseId, type: "OUT", quantity: q, date: d, referenceType: "PURCHASE_RETURN", referenceId: ret.id, reason: `مرتجع إذن استلام ${grn.number}` });
+          cost = round2(cost + r.totalCost);
           const pol = poByItem.get(l.itemId);
           if (pol) await tx.update(purchaseOrderLines).set({ receivedQty: sql`GREATEST(0, ${purchaseOrderLines.receivedQty} - ${q})` }).where(eq(purchaseOrderLines.id, pol.id));
         }
-        await postEntry(tx, { orgId: auth.orgId, date: d, sourceType: "PURCHASE_RETURN", sourceId: ret.id, description: `مرتجع إذن استلام ${grn.number}`, journalType: "PURCHASE", userId: auth.userId, lines: [
+        const variance = round2(net - cost);
+        const glLines = [
           { accountId: A["2103"], debit: net, credit: 0, description: `تسوية بضاعة لم تُفوتر ${ret.number}` },
-          { accountId: A["1104"], debit: 0, credit: net, description: `إرجاع مخزون ${ret.number}` },
-        ] });
+          { accountId: A["1104"], debit: 0, credit: cost, description: `إرجاع مخزون ${ret.number}` },
+        ];
+        const varGain = A["5302"] ?? A["4201"]; // dedicated purchase-return price variance (5302), fallback to surplus/shrinkage
+        const varLoss = A["5302"] ?? A["5301"];
+        if (variance > 0 && varGain) glLines.push({ accountId: varGain, debit: 0, credit: variance, description: `فرق سعر مرتجع ${ret.number}` });
+        else if (variance < 0 && varLoss) glLines.push({ accountId: varLoss, debit: -variance, credit: 0, description: `فرق سعر مرتجع ${ret.number}` });
+        await postEntry(tx, { orgId: auth.orgId, date: d, sourceType: "PURCHASE_RETURN", sourceId: ret.id, description: `مرتجع إذن استلام ${grn.number}`, journalType: "PURCHASE", userId: auth.userId, lines: glLines });
         if (grn.purchaseOrderId) await recomputePurchaseOrderStatus(tx, grn.purchaseOrderId);
         await tx.update(purchaseReturns).set({ status: "POSTED" }).where(eq(purchaseReturns.id, ret.id));
         await recordAudit(tx, { orgId: auth.orgId, userId: auth.userId, action: "POST", entityType: "PURCHASE_RETURN", entityId: ret.id, entityNumber: ret.number, summary: `تأكيد مرتجع إذن استلام ${grn.number}`, metadata: { net } });
@@ -169,9 +177,7 @@ export async function confirmPurchaseReturnAction(id: string): Promise<ActionSta
   const tax = round2(net * taxRate);
   const total = round2(net + tax);
 
-  const accs = await db.select({ code: accounts.code, id: accounts.id }).from(accounts)
-    .where(and(eq(accounts.organizationId, auth.orgId), inArray(accounts.code, ["2101", "1104", "2103", "1107"])));
-  const A = Object.fromEntries(accs.map((a) => [a.code, a.id]));
+  const A = await resolveAccountIds(auth.orgId, ["2101", "1104", "2103", "1107", "4201", "5301", "5302"]);
   // Money-side return: from a GRN-billed invoice it restores GRNI (2103); a standalone
   // invoice (which received stock itself) credits Inventory (1104) and issues stock out.
   const fromReceipt = Boolean(inv.goodsReceiptId);
@@ -183,22 +189,31 @@ export async function confirmPurchaseReturnAction(id: string): Promise<ActionSta
 
   try {
     await db.transaction(async (tx) => {
+      // Standalone invoice issues stock out at FIFO batch cost; from-GRN invoices
+      // touch no stock (credit GRNI at net). `cost` = inventory value credited.
+      let cost = net;
       if (!fromReceipt) {
-        // Standalone invoice: take the goods back out of stock at the credited price.
+        cost = 0;
         for (const l of lines) {
-          await postStockMovement(tx, {
+          const r = await postStockMovement(tx, {
             orgId: auth.orgId, itemId: l.itemId, warehouseId: whId, type: "OUT",
-            quantity: l.quantity, unitCost: l.unitPrice, date: d,
+            quantity: l.quantity, date: d,
             referenceType: "PURCHASE_RETURN", referenceId: ret.id, reason: `مرتجع شراء ${ret.number}`,
           });
+          cost = round2(cost + r.totalCost);
         }
       }
 
       const glLines = [
         { accountId: A["2101"], debit: total, credit: 0, description: `إشعار مدين ${inv.number}` },
-        { accountId: creditAcc, debit: 0, credit: net, description: fromReceipt ? `تسوية بضاعة لم تُفوتر ${ret.number}` : `إرجاع مخزون ${ret.number}` },
+        { accountId: creditAcc, debit: 0, credit: cost, description: fromReceipt ? `تسوية بضاعة لم تُفوتر ${ret.number}` : `إرجاع مخزون ${ret.number}` },
       ];
       if (tax > 0 && A["1107"]) glLines.push({ accountId: A["1107"], debit: 0, credit: tax, description: `عكس ضريبة مدخلات ${ret.number}` });
+      const variance = round2(net - cost); // 0 for from-GRN; price↔cost gap for standalone
+      const varGain = A["5302"] ?? A["4201"]; // dedicated purchase-return price variance (5302), fallback to surplus/shrinkage
+      const varLoss = A["5302"] ?? A["5301"];
+      if (variance > 0 && varGain) glLines.push({ accountId: varGain, debit: 0, credit: variance, description: `فرق سعر مرتجع ${ret.number}` });
+      else if (variance < 0 && varLoss) glLines.push({ accountId: varLoss, debit: -variance, credit: 0, description: `فرق سعر مرتجع ${ret.number}` });
       await postEntry(tx, {
         orgId: auth.orgId, date: d, sourceType: "PURCHASE_RETURN", sourceId: ret.id,
         description: `مرتجع مشتريات ${ret.number} — فاتورة ${inv.number}`, journalType: "PURCHASE", userId: auth.userId, lines: glLines,
@@ -273,10 +288,11 @@ export async function reversePurchaseReturnAction(id: string): Promise<ActionSta
         .where(and(eq(journalEntries.organizationId, auth.orgId), eq(journalEntries.sourceType, "PURCHASE_RETURN"), eq(journalEntries.sourceId, ret.id), eq(journalEntries.status, "POSTED")));
       for (const e of entries) await reverseEntry(tx, { orgId: auth.orgId, entryId: e.id, date: d, userId: auth.userId, reason: `إلغاء مرتجع ${ret.number}` });
 
-      const moves = await tx.select({ itemId: stockMovements.itemId, quantity: stockMovements.quantity, unitCost: stockMovements.unitCost, type: stockMovements.type, warehouseId: stockMovements.warehouseId })
+      const moves = await tx.select({ id: stockMovements.id, itemId: stockMovements.itemId, quantity: stockMovements.quantity, unitCost: stockMovements.unitCost, type: stockMovements.type, warehouseId: stockMovements.warehouseId })
         .from(stockMovements).where(and(eq(stockMovements.organizationId, auth.orgId), eq(stockMovements.referenceType, "PURCHASE_RETURN"), eq(stockMovements.referenceId, ret.id)));
       for (const m of moves) {
-        await postStockMovement(tx, { orgId: auth.orgId, itemId: m.itemId, warehouseId: m.warehouseId, type: m.type === "OUT" ? "IN" : "OUT", quantity: Number(m.quantity), unitCost: Number(m.unitCost), date: d, referenceType: "PURCHASE_RETURN_CANCEL", referenceId: ret.id, reason: `إلغاء مرتجع ${ret.number}` });
+        const smb = await tx.select({ batchId: stockMovementBatches.batchId, quantity: stockMovementBatches.quantity }).from(stockMovementBatches).where(eq(stockMovementBatches.movementId, m.id));
+        await postStockMovement(tx, { orgId: auth.orgId, itemId: m.itemId, warehouseId: m.warehouseId, type: m.type === "OUT" ? "IN" : "OUT", quantity: Number(m.quantity), unitCost: Number(m.unitCost), date: d, allocations: smb.map((s) => ({ batchId: s.batchId, quantity: Math.abs(Number(s.quantity)) })), referenceType: "PURCHASE_RETURN_CANCEL", referenceId: ret.id, reason: `إلغاء مرتجع ${ret.number}` });
       }
 
       if (ret.purchaseReceiptId) {

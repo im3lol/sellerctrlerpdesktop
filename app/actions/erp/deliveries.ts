@@ -6,9 +6,10 @@ import { db } from "@/lib/db";
 import { nextDocumentNumber } from "@/lib/erp/sequence";
 import {
   deliveryNotes, deliveryNoteLines, salesOrders, salesOrderLines,
-  salesInvoices, salesInvoiceLines, accounts, items, stockMovements, warehouses,
+  salesInvoices, salesInvoiceLines, items, stockMovements, stockMovementBatches, warehouses,
 } from "@/db/schema";
 import { authorizeErp, type ActionState } from "@/lib/erp/action-auth";
+import { resolveAccountIds } from "@/lib/erp/accounting-config";
 import { postEntry } from "@/lib/erp/posting";
 import { postStockMovement } from "@/lib/erp/inventory";
 import { recordAudit } from "@/lib/erp/audit";
@@ -167,9 +168,7 @@ export async function confirmDeliveryAction(deliveryId: string): Promise<ActionS
     if (Number(dl.quantity) > remaining + EPS) return { error: "الكمية المسلّمة لأحد الأصناف أكبر من المتبقّي — عدّل المسودة" };
   }
 
-  const accs = await db.select({ code: accounts.code, id: accounts.id }).from(accounts)
-    .where(and(eq(accounts.organizationId, auth.orgId), inArray(accounts.code, ["5101", "1104"])));
-  const A = Object.fromEntries(accs.map((a) => [a.code, a.id]));
+  const A = await resolveAccountIds(auth.orgId, ["5101", "1104"]);
 
   const deliveryDate = new Date(dn.date);
   try {
@@ -302,7 +301,13 @@ export async function getDeliveryInvoicePreviewAction(deliveryId: string): Promi
  * posted — posting recognises revenue/AR only (stock + COGS already done at
  * delivery). `date`/`notes` optional.
  */
-export async function convertDeliveryToInvoiceAction(deliveryId: string, date?: string, notes?: string): Promise<ActionState & { invoiceId?: string }> {
+export async function convertDeliveryToInvoiceAction(
+  deliveryId: string,
+  date?: string,
+  notes?: string,
+  currencyCode?: string,
+  exchangeRate?: number,
+): Promise<ActionState & { invoiceId?: string }> {
   const auth = await authorizeErp("sales.create");
   if ("error" in auth) return auth;
 
@@ -324,12 +329,22 @@ export async function convertDeliveryToInvoiceAction(deliveryId: string, date?: 
 
   const invoiceDate = date ? new Date(date) : new Date(dn.date);
   const number = await nextNumber("SI", auth.orgId, invoiceDate.getFullYear());
+
+  // Multi-currency: delivery amounts are in base currency (SAR).
+  // If the user selects a foreign currency, foreignAmount = total / rate (display only).
+  const code = (currencyCode ?? "SAR").toUpperCase();
+  const rate = exchangeRate && exchangeRate > 0 ? exchangeRate : 1;
+  const foreignTotalAmount = code !== "SAR" ? Math.round((built.total / rate) * 10000) / 10000 : null;
+
   try {
     const invoiceId = await db.transaction(async (tx) => {
       const [inv] = await tx.insert(salesInvoices).values({
         organizationId: auth.orgId, number, customerId, deliveryNoteId: dn.id, date: invoiceDate, status: "DRAFT",
         subtotal: String(built.subtotal), discountAmount: String(built.discount), taxAmount: String(built.tax), totalAmount: String(built.total),
         paidAmount: "0", balanceDue: String(built.total), notes: notes || `فاتورة تسليم ${dn.number}`,
+        currencyCode: code,
+        exchangeRate: String(rate),
+        foreignAmount: foreignTotalAmount !== null ? String(foreignTotalAmount) : null,
       }).returning({ id: salesInvoices.id });
       await tx.insert(salesInvoiceLines).values(built.lines.map((l) => ({
         salesInvoiceId: inv.id, itemId: l.itemId, quantity: String(l.quantity), unitPrice: String(l.unitPrice),
@@ -362,13 +377,11 @@ export async function reverseDeliveryAction(deliveryId: string): Promise<ActionS
   // money side is handled separately by the invoice return).
   if (dn.status !== "DELIVERED" && dn.status !== "INVOICED") return { error: "لا يمكن عكس هذا الإذن" };
 
-  const moves = await db.select({ itemId: stockMovements.itemId, quantity: stockMovements.quantity, unitCost: stockMovements.unitCost })
+  const moves = await db.select({ id: stockMovements.id, itemId: stockMovements.itemId, quantity: stockMovements.quantity, unitCost: stockMovements.unitCost })
     .from(stockMovements).where(and(eq(stockMovements.organizationId, auth.orgId), eq(stockMovements.referenceType, "DELIVERY"), eq(stockMovements.referenceId, dn.id)));
   if (moves.length === 0) return { error: "لا توجد حركة مخزون للعكس" };
 
-  const accs = await db.select({ code: accounts.code, id: accounts.id }).from(accounts)
-    .where(and(eq(accounts.organizationId, auth.orgId), inArray(accounts.code, ["5101", "1104"])));
-  const A = Object.fromEntries(accs.map((a) => [a.code, a.id]));
+  const A = await resolveAccountIds(auth.orgId, ["5101", "1104"]);
   if (!A["5101"] || !A["1104"]) return { error: "حسابات العكس غير مكتملة" };
 
   const soLines = dn.salesOrderId
@@ -382,9 +395,10 @@ export async function reverseDeliveryAction(deliveryId: string): Promise<ActionS
       let cogs = 0;
       for (const m of moves) {
         const qty = Number(m.quantity), cost = Number(m.unitCost);
+        const smb = await tx.select({ batchId: stockMovementBatches.batchId, quantity: stockMovementBatches.quantity }).from(stockMovementBatches).where(eq(stockMovementBatches.movementId, m.id));
         await postStockMovement(tx, {
           orgId: auth.orgId, itemId: m.itemId, warehouseId: dn.warehouseId, type: "IN",
-          quantity: qty, unitCost: cost, date, referenceType: "DELIVERY_REVERSE", referenceId: dn.id, reason: `عكس صرف ${dn.number}`,
+          quantity: qty, unitCost: cost, date, allocations: smb.map((s) => ({ batchId: s.batchId, quantity: Math.abs(Number(s.quantity)) })), referenceType: "DELIVERY_REVERSE", referenceId: dn.id, reason: `عكس صرف ${dn.number}`,
         });
         cogs += round2(qty * cost);
         const sol = soByItem.get(m.itemId);

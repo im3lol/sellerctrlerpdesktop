@@ -49,8 +49,21 @@ const BUILD_ENV = (() => {
     SELLERCTRL_DESKTOP_DB_PATH: process.env.SELLERCTRL_DESKTOP_DB_PATH || path.join(root, ".build-tmp", "build.db"),
     NEXT_TELEMETRY_DISABLED: "1",
     NODE_ENV: "production",
-    // TypeScript checker and Turbopack need >2 GB heap on this codebase.
-    NODE_OPTIONS: "--max-old-space-size=8192",
+    // Force WASM SWC instead of the native Windows binary.
+    // The native @next/swc-win32-x64-msvc pre-allocates total_physical_ram - 512MB
+    // at startup (7.5 GB on an 8 GB machine), which Windows cannot commit.
+    // WASM SWC allocates memory incrementally and runs fine within 3 GB.
+    //
+    // NEXT_TEST_NATIVE_DIR → points to an empty dir so loadNative() fails with
+    //   "Cannot find module" (not "not installed"), skipping the native download
+    //   and falling through to the WASM path.
+    // NEXT_TEST_WASM_DIR → pre-installed WASM package so no download is needed.
+    NEXT_TEST_NATIVE_DIR: path.join(root, ".build-tmp", "no-swc"),
+    NEXT_TEST_WASM_DIR: path.join(root, "node_modules", "next", "wasm", "@next", "swc-wasm-nodejs"),
+    // Give WASM enough V8 heap. WASM linear memory is separate but Node needs
+    // room for webpack's in-memory module graph (~1 GB for large projects).
+    NODE_OPTIONS: "--max-old-space-size=3072",
+    RUST_BACKTRACE: "1",
   };
 })();
 

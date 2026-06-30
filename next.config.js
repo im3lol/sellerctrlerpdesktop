@@ -1,6 +1,7 @@
-import type { NextConfig } from "next";
+// @ts-check
 
-const nextConfig: NextConfig = {
+/** @type {import('next').NextConfig} */
+const nextConfig = {
   // Pin the workspace root to THIS app. The parent dir (E:\Dev\Ctrl ERP) has a
   // bun.lock, so Next would otherwise infer the wrong root (multiple lockfiles),
   // which breaks app-directory resolution.
@@ -14,7 +15,11 @@ const nextConfig: NextConfig = {
     serverActions: {
       bodySizeLimit: "10mb",
     },
+    // Disable the webpack build worker subprocess so the build stays in the
+    // main process where our --max-old-space-size cap applies. Without this,
+    // Next.js spawns an uncontrolled child that loads SWC with no heap limit.
+    webpackBuildWorker: false,
   },
 };
 
-export default nextConfig;
+module.exports = nextConfig;

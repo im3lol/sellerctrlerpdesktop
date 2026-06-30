@@ -22,6 +22,9 @@
 !/build/icon.ico
 !/build/icon.png
 
+# electron-builder output (installers, unpacked binaries — binary artifacts, not source)
+/dist
+
 # misc
 .DS_Store
 *.pem
