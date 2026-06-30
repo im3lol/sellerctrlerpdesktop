@@ -1,0 +1,73 @@
+// electron-builder configuration for SellerCtrl Desktop
+// Produces a self-contained Windows NSIS installer (.exe).
+//
+// Build steps (run by scripts/build-win.cjs):
+//   1. next build          → .next/standalone/  (standalone Next.js server)
+//   2. copy static assets  → .next/standalone/.next/static/ + public/
+//   3. electron-builder    → dist/SellerCtrl-Setup-x.y.z.exe
+{
+  "appId": "com.sellerctrl.desktop",
+  "productName": "SellerCtrl",
+  "copyright": "Copyright © 2025 SellerCtrl",
+
+  // Only Electron main-process files go into the asar.
+  // The Next.js standalone server is in extraResources (not asar'd).
+  "files": [
+    "desktop/main.cjs",
+    "desktop/preload.cjs",
+    "desktop/shell.html",
+    "desktop/db/runtime.cjs",
+    "package.json"
+  ],
+
+  // Migrations + standalone server go alongside the asar as real files.
+  "extraResources": [
+    {
+      "from": "desktop/db/migrations",
+      "to": "migrations",
+      "filter": ["*.sql"]
+    },
+    {
+      "from": ".next/standalone",
+      "to": "server",
+      "filter": ["**/*"]
+    },
+    {
+      "from": ".next/static",
+      "to": "server/.next/static",
+      "filter": ["**/*"]
+    },
+    {
+      "from": "public",
+      "to": "server/public",
+      "filter": ["**/*"]
+    }
+  ],
+
+  // Optional: place your 256×256 icon at build/icon.png and electron-builder
+  // will auto-generate .ico for Windows and .icns for macOS.
+  // "icon": "build/icon.png",
+
+  "win": {
+    "target": [
+      { "target": "nsis", "arch": ["x64"] }
+    ]
+  },
+
+  "nsis": {
+    "oneClick": false,
+    "perMachine": false,
+    "allowToChangeInstallationDirectory": true,
+    "createDesktopShortcut": true,
+    "createStartMenuShortcut": true,
+    "shortcutName": "SellerCtrl",
+    "uninstallDisplayName": "SellerCtrl",
+    "installerLanguages": ["ar", "en_US"],
+    "language": "1025"
+  },
+
+  "directories": {
+    "output": "dist",
+    "buildResources": "build"
+  }
+}

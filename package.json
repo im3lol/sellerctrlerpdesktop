@@ -22,7 +22,12 @@
     "desktop:next:smoke": "electron desktop/main.cjs --next-smoke",
     "desktop:next:flow-smoke": "electron desktop/main.cjs --next-flow-test",
     "desktop:db:smoke": "node desktop/db/smoke.cjs",
-    "desktop:db:drizzle-smoke": "tsx desktop/db/drizzle-smoke.ts"
+    "desktop:db:drizzle-smoke": "tsx desktop/db/drizzle-smoke.ts",
+    "desktop:build:win": "node scripts/build-win.cjs",
+    "desktop:pack": "electron-builder --dir --config electron-builder.json5"
+  },
+  "build": {
+    "extends": null
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.104.2",
@@ -61,6 +66,7 @@
     "@types/react-dom": "^19",
     "drizzle-kit": "^0.31.10",
     "electron": "42.4.1",
+    "electron-builder": "^25.1.8",
     "eslint": "^9",
     "eslint-config-next": "16.2.9",
     "tailwindcss": "^4",

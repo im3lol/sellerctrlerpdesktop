@@ -9,7 +9,7 @@ const { pathToFileURL } = require("node:url");
 const { openLocalDatabase } = require("./db/runtime.cjs");
 
 const isFlowTest = process.argv.includes("--next-flow-test");
-const shouldStartNext = process.argv.includes("--start-next") || process.argv.includes("--next-smoke") || isFlowTest;
+const shouldStartNext = app.isPackaged || process.argv.includes("--start-next") || process.argv.includes("--next-smoke") || isFlowTest;
 const isSmokeTest = process.argv.includes("--smoke-test") || process.argv.includes("--next-smoke") || isFlowTest;
 const appName = app.isPackaged ? "SellerCtrl" : "SellerCtrl Desktop Lab";
 const shellFile = path.join(__dirname, "shell.html");
@@ -123,6 +123,10 @@ function desktopServerEnvironment(port) {
     AUTH_URL: `http://127.0.0.1:${port}`,
     AUTH_TRUST_HOST: "true",
     NEXT_TELEMETRY_DISABLED: "1",
+    // Required by the Next.js standalone server (server.js reads these from process.env)
+    PORT: String(port),
+    HOSTNAME: "127.0.0.1",
+    NODE_ENV: app.isPackaged ? "production" : (environment.NODE_ENV ?? "development"),
   };
 }
 
@@ -148,22 +152,40 @@ async function waitForNextServer(baseUrl) {
 }
 
 async function startLocalNextServer() {
-  assertNoEnvironmentFiles();
   const port = await reserveLoopbackPort();
   const baseUrl = `http://127.0.0.1:${port}`;
-  const nextCli = path.join(applicationSourceRoot, "node_modules", "next", "dist", "bin", "next");
-  if (!fs.existsSync(nextCli)) throw new Error("Next.js runtime is missing; run npm install in the desktop copy");
+  const env = desktopServerEnvironment(port);
 
-  nextProcess = spawn(
-    process.execPath,
-    [nextCli, "dev", applicationSourceRoot, "--hostname", "127.0.0.1", "--port", String(port)],
-    {
-      cwd: applicationSourceRoot,
-      env: desktopServerEnvironment(port),
+  if (app.isPackaged) {
+    // Production: run the pre-built Next.js standalone server from extraResources.
+    const serverDir = path.join(process.resourcesPath, "server");
+    const serverScript = path.join(serverDir, "server.js");
+    if (!fs.existsSync(serverScript)) throw new Error(`Packaged Next.js server not found: ${serverScript}`);
+
+    nextProcess = spawn(process.execPath, [serverScript], {
+      cwd: serverDir,
+      env,
       stdio: "inherit",
       windowsHide: true,
-    },
-  );
+    });
+  } else {
+    // Development: run next dev from source.
+    assertNoEnvironmentFiles();
+    const nextCli = path.join(applicationSourceRoot, "node_modules", "next", "dist", "bin", "next");
+    if (!fs.existsSync(nextCli)) throw new Error("Next.js runtime is missing; run npm install in the desktop copy");
+
+    nextProcess = spawn(
+      process.execPath,
+      [nextCli, "dev", applicationSourceRoot, "--hostname", "127.0.0.1", "--port", String(port)],
+      {
+        cwd: applicationSourceRoot,
+        env,
+        stdio: "inherit",
+        windowsHide: true,
+      },
+    );
+  }
+
   nextProcess.once("error", (error) => console.error(`[desktop-next] process error: ${error.message}`));
   await waitForNextServer(baseUrl);
   localNextUrl = `${baseUrl}/desktop`;
@@ -200,9 +222,14 @@ function ensureLocalDataDirectories() {
 }
 
 function verifyLocalDatabase() {
+  // In a packaged build, migrations are placed in extraResources/migrations by electron-builder.
+  const migrationsDir = app.isPackaged
+    ? path.join(process.resourcesPath, "migrations")
+    : path.join(__dirname, "db", "migrations");
+
   const local = openLocalDatabase({
     databasePath: path.join(dataRoot, "data", "sellerctrl.db"),
-    migrationsDir: path.join(__dirname, "db", "migrations"),
+    migrationsDir,
   });
   try {
     console.log(`[desktop-db] SQLite ready: ${local.health.quickCheck}`);
