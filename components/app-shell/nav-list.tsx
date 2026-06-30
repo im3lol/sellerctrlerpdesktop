@@ -41,7 +41,9 @@ export function NavList({
     return open;
   };
   const [openMap, setOpenMap] = useState<Record<number, boolean>>(initiallyOpen);
-  const toggle = (i: number) => setOpenMap((m) => ({ ...m, [i]: !m[i] }));
+  // Pass current open value so first click on an auto-open group closes it immediately
+  // (without this, !undefined = true on first click, requiring two clicks to collapse).
+  const toggle = (i: number, currentOpen: boolean) => setOpenMap((m) => ({ ...m, [i]: !currentOpen }));
 
   return (
     <nav className="flex-1 space-y-1 overflow-y-auto px-3 py-4">
@@ -78,13 +80,13 @@ export function NavList({
                   {section.icon && <Icon name={section.icon} className="size-[18px] shrink-0" />}
                   <span className="flex-1 truncate text-start">{section.heading}</span>
                 </Link>
-                <button type="button" onClick={() => toggle(i)} aria-expanded={open} aria-label="طيّ"
+                <button type="button" onClick={() => toggle(i, open)} aria-expanded={open} aria-label="طيّ"
                   className="grid size-6 shrink-0 place-items-center rounded hover:bg-sidebar-accent">
                   {chevron}
                 </button>
               </div>
             ) : (
-              <button type="button" onClick={() => toggle(i)} aria-expanded={open} className={cn(headingCls, "w-full")}>
+              <button type="button" onClick={() => toggle(i, open)} aria-expanded={open} className={cn(headingCls, "w-full")}>
                 {section.icon && <Icon name={section.icon} className="size-[18px] shrink-0" />}
                 <span className="flex-1 text-start">{section.heading}</span>
                 {chevron}

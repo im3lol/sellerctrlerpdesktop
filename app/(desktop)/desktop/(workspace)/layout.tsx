@@ -6,6 +6,7 @@ import { Sidebar } from "@/components/app-shell/sidebar";
 import { Topbar } from "@/components/app-shell/topbar";
 import { desktopSetupExists, getDesktopCurrentUser, getDesktopUserOrganizations } from "@/lib/desktop/session";
 import { isDesktopMode } from "@/lib/desktop/runtime";
+import { isActivated } from "@/lib/desktop/activation";
 import type { AttendanceSnapshot } from "@/lib/attendance";
 import type { Role } from "@/lib/rbac";
 
@@ -20,6 +21,7 @@ const localAttendance: AttendanceSnapshot = {
 export default async function DesktopWorkspaceLayout({ children }: { children: React.ReactNode }) {
   await connection();
   if (!isDesktopMode()) redirect("/dashboard");
+  if (!(await isActivated())) redirect("/desktop/activate");
   if (!(await desktopSetupExists())) redirect("/desktop/setup");
 
   const user = await getDesktopCurrentUser();

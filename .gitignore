@@ -19,6 +19,8 @@
 
 # production
 /build
+!/build/icon.ico
+!/build/icon.png
 
 # misc
 .DS_Store
