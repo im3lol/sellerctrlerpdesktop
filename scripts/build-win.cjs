@@ -69,7 +69,10 @@ function copyDir(src, dest) {
 }
 
 // ── Step 1: Next.js standalone build ─────────────────────────────────────────
-run("npm run build", "Building Next.js (standalone)");
+// Use --webpack to avoid Turbopack's large single-allocation CSS processing which
+// can OOM on machines with <16 GB free RAM despite the 8 GB heap bump.
+const nextBin = path.join(root, "node_modules", ".bin", "next");
+run(`"${nextBin}" build --webpack`, "Building Next.js (standalone, webpack)");
 
 if (!fs.existsSync(standalone)) {
   console.error(`\n✖ Standalone output not found: ${standalone}`);

@@ -21,10 +21,12 @@ export function NavList({
   role,
   onNavigate,
   desktopMode = false,
+  activeModules,
 }: {
   role: Role;
   onNavigate?: () => void;
   desktopMode?: boolean;
+  activeModules?: string[] | null;
 }) {
   const pathname = usePathname();
   const routeHref = (href: string) => (desktopMode ? (href === "/dashboard" ? "/desktop" : `/desktop${href}`) : href);
@@ -48,6 +50,8 @@ export function NavList({
   return (
     <nav className="flex-1 space-y-1 overflow-y-auto px-3 py-4">
       {NAV.map((section, i) => {
+        if (desktopMode && section.desktopHidden) return null;
+        if (desktopMode && section.moduleKey && activeModules && !activeModules.includes(section.moduleKey)) return null;
         const items = visibleItems(section, role);
         if (items.length === 0) return null;
 

@@ -13,6 +13,8 @@ export type NavSection = {
   headingHref?: string; // when set, clicking the heading navigates here (module landing/dashboard)
   icon?: string; // module (lucide) icon shown next to the heading
   items: NavItem[];
+  desktopHidden?: boolean; // when true, this section is hidden in desktop (Electron) mode
+  moduleKey?: string; // license module key — hidden when not in active subscription
 };
 
 // One unified product. Every heading is a MODULE; CRM is a module peer to
@@ -28,6 +30,7 @@ export const NAV: NavSection[] = [
     heading: "المحاسبة",
     headingHref: "/erp/accounting",
     icon: "Calculator",
+    moduleKey: "accounting",
     items: [
       { label: "نظرة عامة", href: "/erp/accounting", icon: "LayoutDashboard", capability: "erp.accounting.view", exact: true },
       { label: "دليل الحسابات", href: "/erp/accounting/chart", icon: "Calculator", capability: "erp.accounting.view" },
@@ -39,11 +42,18 @@ export const NAV: NavSection[] = [
       { label: "سندات الصرف", href: "/erp/purchases/payments", icon: "Banknote", capability: "erp.purchases.view" },
       { label: "أعمار الذمم المدينة", href: "/erp/sales/aging", icon: "CalendarClock", capability: "erp.sales.view" },
       { label: "أعمار الذمم الدائنة", href: "/erp/purchases/aging", icon: "CalendarClock", capability: "erp.purchases.view" },
+      { label: "تحليل الديون المتأخرة",  href: "/erp/accounting/aging",               icon: "CalendarClock", capability: "erp.accounting.view" },
+      { label: "كشف حساب العميل",        href: "/erp/accounting/customer-statement",  icon: "ScrollText",    capability: "erp.accounting.view" },
+      { label: "كشف حساب المورّد",       href: "/erp/accounting/supplier-statement",  icon: "ScrollText",    capability: "erp.accounting.view" },
+      { label: "الحسابات البنكية",       href: "/erp/accounting/banks",               icon: "Landmark",      capability: "erp.accounting.view" },
+      { label: "الأصول الثابتة",         href: "/erp/accounting/assets",              icon: "Building2",     capability: "erp.accounting.view" },
+      { label: "الميزانية التقديرية",    href: "/erp/accounting/budget",              icon: "Target",        capability: "erp.accounting.view" },
     ],
   },
   {
     heading: "المشتريات",
     icon: "Truck",
+    moduleKey: "purchases",
     items: [
       { label: "الموردون", href: "/erp/purchases", icon: "Users", capability: "erp.purchases.view", exact: true },
       { label: "أوامر الشراء", href: "/erp/purchases/orders", icon: "ClipboardList", capability: "erp.purchases.view" },
@@ -55,6 +65,7 @@ export const NAV: NavSection[] = [
     heading: "المخزون",
     icon: "Warehouse",
     headingHref: "/erp/inventory",
+    moduleKey: "inventory",
     items: [
       { label: "نظرة عامة", href: "/erp/inventory", icon: "LayoutDashboard", capability: "erp.inventory.view", exact: true },
       { label: "الأصناف", href: "/erp/inventory/items", icon: "Package", capability: "erp.inventory.view" },
@@ -65,21 +76,25 @@ export const NAV: NavSection[] = [
       { label: "تسويات المخزون", href: "/erp/inventory/adjustments", icon: "ClipboardCheck", capability: "erp.inventory.view" },
       { label: "التحويلات المخزنية", href: "/erp/inventory/transfers", icon: "ArrowLeftRight", capability: "erp.inventory.view" },
       { label: "تنبيهات إعادة الطلب", href: "/erp/inventory/reorder", icon: "TriangleAlert", capability: "erp.inventory.view" },
+      { label: "تنبيهات انتهاء الصلاحية", href: "/erp/inventory/expiry", icon: "CalendarClock", capability: "erp.inventory.view" },
     ],
   },
   {
     heading: "المبيعات",
     icon: "ShoppingCart",
+    moduleKey: "sales",
     items: [
       { label: "العملاء", href: "/erp/sales", icon: "Users", capability: "erp.sales.view", exact: true },
       { label: "أوامر البيع", href: "/erp/sales/orders", icon: "ClipboardList", capability: "erp.sales.view" },
       { label: "فواتير البيع", href: "/erp/sales/invoices", icon: "ReceiptText", capability: "erp.sales.view" },
       { label: "تقرير الدفتر", href: "/erp/sales/reports/ledger", icon: "BookOpen", capability: "erp.sales.view" },
+      { label: "تقرير الأصناف", href: "/erp/sales/reports/items", icon: "BarChart3", capability: "erp.sales.view" },
     ],
   },
   {
     heading: "إدارة العملاء (CRM)",
     icon: "Headset",
+    desktopHidden: true,
     items: [
       { label: "مساحات العمل", href: "/workspaces", icon: "Briefcase" },
       { label: "منتجات العملاء", href: "/products", icon: "Package" },
@@ -113,9 +128,18 @@ export const NAV: NavSection[] = [
       { label: "ميزان المراجعة", href: "/erp/reports", icon: "ChartPie", capability: "erp.reports.view", exact: true },
       { label: "قائمة الدخل", href: "/erp/reports/income-statement", icon: "TrendingUp", capability: "erp.reports.view" },
       { label: "الميزانية العمومية", href: "/erp/reports/balance-sheet", icon: "Scale", capability: "erp.reports.view" },
+      { label: "التدفق النقدي", href: "/erp/reports/cash-flow", icon: "ArrowLeftRight", capability: "erp.reports.view" },
+      { label: "ضريبة القيمة المضافة", href: "/erp/reports/vat", icon: "Percent", capability: "erp.reports.view" },
       { label: "تقارير العمليات", href: "/reports", icon: "BarChart3", capability: "reports.view" },
       { label: "متابعة الأداء", href: "/admin/monitoring", icon: "Activity", capability: "reports.view" },
       { label: "المساعد الذكي", href: "/assistant", icon: "Sparkles", capability: "ai.use" },
+    ],
+  },
+  {
+    heading: "الأدوات",
+    icon: "Wrench",
+    items: [
+      { label: "استيراد البيانات (CSV)", href: "/erp/imports", icon: "Upload", capability: "erp.sales.view" },
     ],
   },
   {

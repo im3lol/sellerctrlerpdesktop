@@ -1,5 +1,5 @@
 /* eslint-disable @typescript-eslint/no-require-imports -- Electron entrypoint runs as CommonJS. */
-const { app, BrowserWindow, Menu, shell } = require("electron");
+const { app, BrowserWindow, Menu, nativeTheme, shell } = require("electron");
 const { spawn, spawnSync } = require("node:child_process");
 const crypto = require("node:crypto");
 const fs = require("node:fs");
@@ -241,6 +241,14 @@ function verifyLocalDatabase() {
 function createMainWindow() {
   const targetUrl = rendererUrl();
   let smokeTimeout;
+
+  // Remove the default application menu (File/Edit/View/…) — feels more native.
+  Menu.setApplicationMenu(null);
+
+  // Detect system dark/light theme for the title bar accent.
+  const isDark = nativeTheme.shouldUseDarkColors;
+  const titleBarBg = isDark ? "#0A2040" : "#0A2040"; // brand navy always
+
   const window = new BrowserWindow({
     title: appName,
     width: 1440,
@@ -248,8 +256,15 @@ function createMainWindow() {
     minWidth: 1100,
     minHeight: 700,
     show: false,
-    backgroundColor: "#FFFFFF",
-    autoHideMenuBar: true,
+    backgroundColor: "#0A2040",
+    // Windows 11 native title bar overlay: keeps native min/max/close buttons
+    // but removes the default title text so the web content extends to the top.
+    titleBarStyle: "hidden",
+    titleBarOverlay: {
+      color: titleBarBg,
+      symbolColor: "#ffffff",
+      height: 40,
+    },
     webPreferences: {
       preload: path.join(__dirname, "preload.cjs"),
       nodeIntegration: false,

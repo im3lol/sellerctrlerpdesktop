@@ -6,7 +6,7 @@ import { Sidebar } from "@/components/app-shell/sidebar";
 import { Topbar } from "@/components/app-shell/topbar";
 import { desktopSetupExists, getDesktopCurrentUser, getDesktopUserOrganizations } from "@/lib/desktop/session";
 import { isDesktopMode } from "@/lib/desktop/runtime";
-import { isActivated } from "@/lib/desktop/activation";
+import { isActivated, getActiveModules } from "@/lib/desktop/activation";
 import type { AttendanceSnapshot } from "@/lib/attendance";
 import type { Role } from "@/lib/rbac";
 
@@ -26,12 +26,17 @@ export default async function DesktopWorkspaceLayout({ children }: { children: R
 
   const user = await getDesktopCurrentUser();
   if (!user) redirect("/desktop/login");
-  const organizations = await getDesktopUserOrganizations(user.id);
+  const [organizations, activeModules] = await Promise.all([
+    getDesktopUserOrganizations(user.id),
+    getActiveModules(),
+  ]);
 
   return (
-    <div className="flex min-h-screen bg-muted/30">
-      <Sidebar role={user.role as Role} desktopMode />
-      <div className="flex min-w-0 flex-1 flex-col overflow-x-hidden">
+    <div className="flex h-screen overflow-hidden bg-muted/30">
+      {/* Sidebar extends into the title bar overlay area — same navy color blends with native controls */}
+      <Sidebar role={user.role as Role} desktopMode activeModules={activeModules.length ? activeModules : null} />
+      {/* Push content below title bar overlay (env var = 0 in dev, 40px in packaged) */}
+      <div className="flex min-w-0 flex-1 flex-col overflow-x-hidden" style={{ paddingTop: "env(titlebar-area-height, 0px)" }}>
         <Topbar
           user={{
             name: user.name,
