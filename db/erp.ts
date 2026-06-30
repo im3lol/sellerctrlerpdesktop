@@ -1283,6 +1283,7 @@ export const bankStatementLines = pgTable(
     debit: money("debit").notNull().default("0"),
     credit: money("credit").notNull().default("0"),
     isReconciled: boolean("is_reconciled").notNull().default(false),
+    journalEntryId: text("journal_entry_id").references((): AnyPgColumn => journalEntries.id, { onDelete: "set null" }),
     createdAt: createdAt(),
   },
   (t) => [
